@@ -76,6 +76,11 @@ while [ "$#" -gt 0 ]; do
             esac
             PROFILE="$2"; shift 2
             ;;
+        --profile=*)
+            PROFILE="${1#--profile=}"
+            [ -n "$PROFILE" ] || die "--profile= 后面需要值（base / desktop / full）"
+            shift
+            ;;
         --with-fcitx5)     WITH_FCITX5=1; shift ;;
         --with-wallpapers) WITH_WALLPAPERS=1; shift ;;
         --with-dev)        WITH_DEV=1; shift ;;
@@ -109,8 +114,21 @@ if [ -n "$NYXURI_OVERRIDE" ]; then WITH_NYXURI="$NYXURI_OVERRIDE"; fi
 preflight() {
     log "预检"
     [ "$(id -u)" -eq 0 ] && die "请勿以 root 运行。脚本会在需要时自己调用 sudo。"
+
+    # HOME 必须存在、绝对路径、可写。否则后续写入会静默失败或写错地方。
+    [ -n "${HOME:-}" ] || die "HOME 未设置。请用普通登录用户运行（不要用 env -u HOME）。"
+    case "$HOME" in
+        /*) ;;
+        *) die "HOME 必须是绝对路径，当前为 '$HOME'" ;;
+    esac
+    [ -d "$HOME" ] || die "HOME 不存在: $HOME"
+    [ -w "$HOME" ] || die "HOME 不可写: $HOME"
+
     have pacman || die "找不到 pacman：本脚本只适用于 CachyOS / Arch 系。"
     [ -d "$REPO_DIR/upstream/nyxuri" ] || die "仓库不完整：缺少 upstream/nyxuri。请重新克隆本仓库。"
+    # 包清单缺失会让阶段 1 完全静默地什么都不装，必须在预检拦住
+    [ -d "$REPO_DIR/packages" ] || die "仓库不完整：缺少 packages/ 目录（阶段 1 将无包可装）。"
+    [ -f "$REPO_DIR/packages/base.txt" ] || die "仓库不完整：缺少 packages/base.txt。"
 
     if [ -r /etc/os-release ] && grep -qi '^ID=cachyos' /etc/os-release; then
         ok "系统: CachyOS"
@@ -293,34 +311,47 @@ phase_profile() {
 
     local targets=(".config/niri" ".config/noctalia" ".config/kitty" ".config/fish"
                    ".config/starship.toml" ".config/systemd/user" ".local/bin")
-    if confirm "覆盖前先备份现有配置到 ~/.local/state/cachyosset/backups/ ?"; then
-        backup_paths "${targets[@]}"
+
+    # 备份失败就不许覆盖。这是“覆盖前一定先备份”承诺的唯一执行点。
+    if ! backup_paths "${targets[@]}"; then
+        if [ "$ALLOW_NO_BACKUP" = "1" ]; then
+            warn "备份失败，但因 --allow-no-backup 继续覆盖"
+        else
+            warn "备份失败，已中止配置覆盖（你的文件未被修改）"
+            warn "如确定不要备份：重跑并加 --allow-no-backup"
+            phase_fail "备份失败（已中止，未修改配置）"
+            return 1
+        fi
     fi
 
-    local src name
+    local src name failed=0
     for src in "$REPO_DIR/profile/config"/*; do
         name="$(basename "$src")"
         if [ -d "$src" ]; then
-            deploy_dir "$src" "$HOME/.config/$name"
+            deploy_dir "$src" "$HOME/.config/$name" || failed=$((failed + 1))
         else
-            render_copy "$src" "$HOME/.config/$name"
+            render_copy "$src" "$HOME/.config/$name" || failed=$((failed + 1))
         fi
     done
 
-    # 用户级脚本 / systemd 单元
-    # systemd/user 已经由上面 profile/config/* 的循环覆盖，这里不再重复部署。
-    deploy_dir "$REPO_DIR/profile/local/bin" "$HOME/.local/bin"
+    # 用户级脚本（systemd/user 已由上面 profile/config/* 的循环覆盖）
+    deploy_dir "$REPO_DIR/profile/local/bin" "$HOME/.local/bin" || failed=$((failed + 1))
 
     if [ "$DRY_RUN" != "1" ]; then
-        # 可执行位（仓库里的权限位在 clone 后可能丢）
         find "$HOME/.config/niri/scripts" -type f \( -name '*.sh' -o -name '*.py' \) \
             -exec chmod +x {} + 2>/dev/null || true
         find "$HOME/.config/noctalia" -maxdepth 1 -type f -name '*.sh' \
             -exec chmod +x {} + 2>/dev/null || true
         chmod +x "$HOME/.config/noctalia/tools/"*.py 2>/dev/null || true
         chmod +x "$HOME/.local/bin/niri-power-mode.sh" 2>/dev/null || true
-        ok "配置已落盘（/home/user 已渲染为 $HOME）"
     fi
+
+    if [ "$failed" -gt 0 ]; then
+        phase_fail "配置覆盖：$failed 个路径写入失败（见上面 [!] 行）"
+        return 1
+    fi
+    [ "$DRY_RUN" = "1" ] || ok "配置已落盘（/home/user 已渲染为 $HOME）"
+    return 0
 }
 
 # ------------------------------------------------------------------------------
@@ -383,7 +414,13 @@ phase_verify() {
         note "dry-run 跳过校验"
         return 0
     fi
-    bash "$REPO_DIR/scripts/verify.sh" || warn "校验有告警，见上面输出"
+    # verify 的非零退出必须计入失败，不能只 warn —— 否则同一屏会出现
+    # 「[✗] niri validate 失败」和「[✓] 所有阶段通过」。
+    if ! bash "$REPO_DIR/scripts/verify.sh"; then
+        phase_fail "校验（见上面 [✗]/[!] 行）"
+        return 1
+    fi
+    return 0
 }
 
 # ------------------------------------------------------------------------------
