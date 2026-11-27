@@ -116,18 +116,23 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 ./install.sh --profile base --no-nyxuri           # 最小：只要 niri + Noctalia 能亮
 ```
 
-### 安装器做的六件事
+### 安装器做的七件事
 
 | 阶段 | 内容 |
 | --- | --- |
 | 1 系统包 | `packages/*.txt` → `pacman -S --needed`；缺的 AUR 包走 paru/yay/shelly（没有助手时自动尝试装 paru，纯 Arch 上会提示手装） |
-| 2 Nyxuri | 把 `upstream/` 的 launcher 链到 `~/.local/bin/nyxuri`，然后逐个 `nyxuri on <插件>` |
-| 3 配置覆盖 | 备份 → 把 `profile/` 渲染（`/home/user` → 真实 `$HOME`）后落盘 |
-| 4 用户服务 | `niri-power-mode.service`：电源档位 ↔ 刷新率联动 |
-| 5 可选服务 | `ppd-power-saver-tune.service`（仅 `--with-power-tune`） |
-| 6 校验 | 调 `scripts/verify.sh` |
+| 2 备份 | 把 `nyxuri` 与 profile 会写到的路径整体打包到 `~/.local/state/cachyosset/backups/` |
+| 3 Nyxuri | 把 `upstream/` 的 launcher 链到 `~/.local/bin/nyxuri`，然后逐个 `nyxuri on <插件>` |
+| 4 配置覆盖 | 把 `profile/` 渲染（`/home/user` → 真实 `$HOME`）后落盘 |
+| 5 用户服务 | `niri-power-mode.service`：电源档位 ↔ 刷新率联动 |
+| 6 可选服务 | `ppd-power-saver-tune.service`（仅 `--with-power-tune`） |
+| 7 校验 | 调 `scripts/verify.sh` |
 
 **顺序很重要**：先 Nyxuri 部署，再 profile 覆盖 —— 所以最终生效的一定是本机验证过的版本，不是上游模板。
+
+**备份必须排在 Nyxuri 之前**：Nyxuri 阶段自己就会写 `~/.config/{niri,kitty,fish,starship.toml,…}`。
+备份若排在它后面，归档里存的是「已被覆盖后的内容」，用户原件再也拿不回来，回滚等于没回滚。
+备份失败时后面所有写盘阶段都不执行（`--allow-no-backup` 可显式放行）。
 
 **默认不碰的东西**：`greeter`（会改 `/etc/greetd`、换掉登录管理器）、显示驱动、TLP。
 
@@ -181,9 +186,9 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 ./scripts/rollback.sh 20250101-1200 --yes
 ```
 
-`selftest.sh` 用来在**改安装器之后**回归：14 个用例覆盖参数解析、dry-run 零写入、
+`selftest.sh` 用来在**改安装器之后**回归：15 个用例覆盖参数解析、dry-run 零写入、
 完整部署、幂等、备份/回滚链路、备份失败中止、`ulimit` 截断保护、服务 enable 映射、
-备份轮转、损坏备份识别、`verify.sh` 退出码语义。全部在 `mktemp` 出来的沙盒里跑，
+备份轮转、损坏备份识别、`verify.sh` 退出码语义、备份早于 Nyxuri。全部在 `mktemp` 出来的沙盒里跑，
 `pacman`/`systemctl`/`sudo` 都换成桩，可以在已部署好的机器上反复执行。
 
 备份位置：`~/.local/state/cachyosset/backups/<时间戳>/home.tar.gz`（含 `paths.txt` 清单）。

@@ -284,6 +284,49 @@ t_pkg_lists() {
     [ "${#err[@]}" -eq 0 ] && pass_t "包清单解析干净（无注释/空行混入）" || fail_t pkgs "${err[*]}"
 }
 
+# ---- 15. 备份必须早于 nyxuri -------------------------------------------------
+# nyxuri 阶段自己就会写 ~/.config/{niri,kitty,fish,starship.toml}。
+# 备份若排在它后面，归档里存的就是「已被覆盖后的内容」——用户原件不可恢复，
+# 回滚等于没回滚。历史 bug：备份原本写在 phase_profile 里，晚于 phase_nyxuri。
+t_backup_before_nyxuri() {
+    new_sandbox
+    # python3 换成桩：launcher.sh 会 exec python3 跑 nyxuri，桩模拟「插件写配置」。
+    # 不桩的话这条用例会真的去跑上游 nyxuri（慢，且依赖网络/依赖）。
+    cat > "$SBBIN/python3" <<'EOF'
+#!/bin/sh
+case "$*" in *version_info*) echo "3.13"; exit 0 ;; esac
+mkdir -p "$HOME/.config/niri" "$HOME/.config/kitty"
+printf 'NYXURI_WROTE\n' > "$HOME/.config/niri/config.kdl"
+printf 'NYXURI_WROTE\n' > "$HOME/.config/kitty/kitty.conf"
+exit 0
+EOF
+    chmod +x "$SBBIN/python3"
+    mkdir -p "$SBHOME/.config/niri" "$SBHOME/.config/kitty"
+    printf 'USER_ORIGINAL\n' > "$SBHOME/.config/niri/config.kdl"
+    printf 'USER_ORIGINAL\n' > "$SBHOME/.config/kitty/kitty.conf"
+
+    run_install --yes; local rc=$?          # desktop 档位，含 nyxuri
+    local err=() bk line_bk line_nx
+    [ "$rc" -eq 0 ] || err+=("exit=$rc")
+    grep -q 'nyxuri on niri' "$SB/out.log" || err+=("nyxuri 阶段没跑，用例失效")
+    bk="$(ls -d "$SBHOME/.local/state/cachyosset/backups"/*/ 2>/dev/null | head -1)"
+    if [ -z "$bk" ]; then
+        err+=("没有产生备份")
+    else
+        [ "$(tar -xzOf "$bk/home.tar.gz" .config/niri/config.kdl 2>/dev/null)" = "USER_ORIGINAL" ] \
+            || err+=("归档里的 niri 配置不是用户原件（备份晚于 nyxuri）")
+        [ "$(tar -xzOf "$bk/home.tar.gz" .config/kitty/kitty.conf 2>/dev/null)" = "USER_ORIGINAL" ] \
+            || err+=("归档里的 kitty 配置不是用户原件")
+    fi
+    line_bk="$(grep -n '备份现有配置' "$SB/out.log" | head -1 | cut -d: -f1)"
+    line_nx="$(grep -n 'nyxuri on niri' "$SB/out.log" | head -1 | cut -d: -f1)"
+    { [ -n "$line_bk" ] && [ -n "$line_nx" ] && [ "$line_bk" -lt "$line_nx" ]; } \
+        || err+=("备份阶段没有排在 nyxuri 之前")
+    show "$SB/out.log"; cleanup_sandbox
+    [ "${#err[@]}" -eq 0 ] && pass_t "备份早于 nyxuri：归档里是用户原件" \
+                           || fail_t backuporder "${err[*]}"
+}
+
 printf 'CachyOSset 自检 —— %s\n\n' "$REPO_DIR"
 t_syntax
 t_args
@@ -299,6 +342,7 @@ t_rotation
 t_corrupt_backup
 t_verify_exit
 t_pkg_lists
+t_backup_before_nyxuri
 
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then
