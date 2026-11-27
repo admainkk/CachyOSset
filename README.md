@@ -173,12 +173,18 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 ## 六、校验与回滚
 
 ```bash
+./scripts/selftest.sh              # 安装器自检（沙盒 HOME + 桩 pacman/systemctl，不碰真机）
 ./scripts/verify.sh                # 只读检查：语法/文件/服务/显示/电源
 ./scripts/rollback.sh              # 列出备份（损坏的会标出来）
 ./scripts/rollback.sh latest       # 还原最近一次有效备份（会先把当前状态再备份一份）
 ./scripts/rollback.sh latest --yes # 同上，不交互（脚本里用）
 ./scripts/rollback.sh 20250101-1200 --yes
 ```
+
+`selftest.sh` 用来在**改安装器之后**回归：14 个用例覆盖参数解析、dry-run 零写入、
+完整部署、幂等、备份/回滚链路、备份失败中止、`ulimit` 截断保护、服务 enable 映射、
+备份轮转、损坏备份识别、`verify.sh` 退出码语义。全部在 `mktemp` 出来的沙盒里跑，
+`pacman`/`systemctl`/`sudo` 都换成桩，可以在已部署好的机器上反复执行。
 
 备份位置：`~/.local/state/cachyosset/backups/<时间戳>/home.tar.gz`（含 `paths.txt` 清单）。
 `install.sh` 每次覆盖前都会打一份，**全新安装时不打**（没有东西可备份）。
@@ -241,6 +247,7 @@ CachyOSset/
 ├── scripts/
 │   ├── lib.sh                 # 渲染/备份/日志
 │   ├── verify.sh              # 只读自检
+│   ├── selftest.sh            # 安装器回归自检（沙盒 + 桩，不碰真机）
 │   └── rollback.sh            # 还原备份
 ├── docs/
 │   ├── hardware.md            # 这台机器的硬件结论与限制

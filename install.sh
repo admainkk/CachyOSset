@@ -261,20 +261,28 @@ ensure_aur_helper() {
 
 install_aur_pkgs() {
     local helper names=() miss=() p
-    if ! ensure_aur_helper; then
-        warn "未找到 AUR 助手（paru/yay/shelly），纯 Arch 需先手装 paru 或 yay。跳过 $1"
-        return 0
-    fi
-    helper="$(aur_helper)"
     while IFS= read -r p; do
         [ -n "$p" ] || continue
         names+=("$p")
         pacman -Qq "$p" >/dev/null 2>&1 || miss+=("$p")
     done < <(pkg_list "$1")
+    # 清单为空/不存在：没东西要装，也不该因为找不到 AUR 助手而报警
     [ "${#names[@]}" -eq 0 ] && return 0
     [ "${#miss[@]}" -eq 0 ] && { ok "$1: 全部已安装（${#names[@]} 个）"; return 0; }
+    if ! ensure_aur_helper; then
+        warn "未找到 AUR 助手（paru/yay/shelly），纯 Arch 需先手装 paru 或 yay"
+        phase_fail "AUR 助手缺失（$1 未装: ${miss[*]}）"
+        return 1
+    fi
+    helper="$(aur_helper)"
     log "$1: 用 $helper 安装 ${miss[*]}"
-    run "$helper" -S --needed --noconfirm "${miss[@]}" || warn "$1 部分包安装失败（可稍后手装）"
+    # 装包失败不能只 warn：否则「所有阶段通过」与实际情况不符（文件头写的「不静默失败」）
+    run "$helper" -S --needed --noconfirm "${miss[@]}" || {
+        warn "$1 部分包安装失败（可稍后手装）"
+        phase_fail "AUR $1（${miss[*]}）"
+        return 1
+    }
+    return 0
 }
 
 phase_packages() {
@@ -294,19 +302,27 @@ phase_packages() {
     [ "$WITH_DB" = "1" ] && install_repo_pkgs optional-db.txt
     [ "$WITH_GPU_NVIDIA" = "1" ] && install_repo_pkgs optional-gpu-nvidia.txt
 
-    # 基础服务：只 enable 已安装的，且把动作打印出来（不再静默 sudo）
-    # 服务名 ≠ 包名：bluetooth.service 由 bluez 提供，没有叫 bluetooth 的包。
-    # 用服务名去掉 .service 去 pacman -Qq 查，会把 bluez 永久漏掉。
-    if [ "$DRY_RUN" != "1" ] && have systemctl; then
-        local entry svc pkg
-        for entry in power-profiles-daemon.service:power-profiles-daemon \
-                     NetworkManager.service:NetworkManager \
-                     bluetooth.service:bluez; do
-            svc="${entry%%:*}"; pkg="${entry##*:}"
-            pacman -Qq "$pkg" >/dev/null 2>&1 || continue
+    # 基础服务：只 enable 确实存在的单元，dry-run 也照样打印动作。
+    #
+    # 判断依据是「unit 文件是否存在」，**不要**拿服务名去掉 .service 去 pacman -Qq 查包：
+    # 包名 ≠ 服务名，而且 pacman -Qq 区分大小写。实测两种漏法：
+    #   bluetooth.service   由 bluez 提供，没有叫 bluetooth 的包
+    #   NetworkManager.service 的包名是小写 networkmanager，写 NetworkManager 查不到
+    # 这两条都会让「已安装但未 enable」的服务被静默跳过，装完重启没网/没蓝牙。
+    if have systemctl; then
+        local svc unit owner
+        for svc in power-profiles-daemon.service NetworkManager.service bluetooth.service; do
+            unit="/usr/lib/systemd/system/$svc"
+            [ -e "$unit" ] || continue                 # 没装这个包，unit 根本不存在
             systemctl is-enabled "$svc" >/dev/null 2>&1 && continue
-            note "启用系统服务: $svc（包 $pkg）"
-            sudo systemctl enable --now "$svc" >/dev/null 2>&1 || warn "启用 $svc 失败（不影响桌面）"
+            owner="$(pacman -Qqo "$unit" 2>/dev/null | head -1)"
+            note "启用系统服务: $svc${owner:+（包 $owner）}"
+            if [ "$DRY_RUN" = "1" ]; then
+                printf '   %s[dry-run]%s sudo systemctl enable --now %s\n' "$C_DIM" "$C_OFF" "$svc"
+            else
+                sudo systemctl enable --now "$svc" >/dev/null 2>&1 \
+                    || warn "启用 $svc 失败（不影响桌面）"
+            fi
         done
     fi
 }

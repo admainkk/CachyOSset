@@ -264,8 +264,24 @@ backup_paths() {
         return 1
     fi
 
-    printf '%s\n' "${existing[@]}" > "$NEW_BACKUP_DIR/paths.txt"
-    printf '%s\n' "$NEW_BACKUP_DIR" > "$STATE_DIR/last-backup"
+    printf '%s\n' "${existing[@]}" > "$NEW_BACKUP_DIR/paths.txt" || {
+        warn "备份清单写入失败"
+        rm -rf "$NEW_BACKUP_DIR" 2>/dev/null
+        NEW_BACKUP_DIR=""
+        return 1
+    }
+
+    # 清单写完后按回滚时的**同一套判据**自检。
+    # 否则会留下 backup_is_valid 认不出的备份：用户以为有备份，
+    # rollback.sh 列不出来，而安装已经覆盖了原文件。
+    if ! backup_is_valid "$NEW_BACKUP_DIR"; then
+        warn "备份自检未通过（归档或清单不可用），已丢弃"
+        rm -rf "$NEW_BACKUP_DIR" 2>/dev/null
+        NEW_BACKUP_DIR=""
+        return 1
+    fi
+
+    printf '%s\n' "$NEW_BACKUP_DIR" > "$STATE_DIR/last-backup" 2>/dev/null || true
     ok "已备份 ${#existing[@]} 个路径 -> $NEW_BACKUP_DIR"
     prune_backups
     return 0

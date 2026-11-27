@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# CachyOSset — 安装器自检（不需要真机、不需要 sudo、不碰真实 $HOME）
+#
+#   ./scripts/selftest.sh            跑全部用例
+#   ./scripts/selftest.sh -v         额外打印每个用例的原始输出
+#
+# 每个用例都在 mktemp 出来的沙盒 HOME 里跑，pacman/systemctl/sudo 一律换成桩，
+# 所以可以在已部署好的机器上反复跑，不会改动任何真实文件。
+# ==============================================================================
+set -uo pipefail
+
+REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+VERBOSE=0
+[ "${1:-}" = "-v" ] && VERBOSE=1
+
+PASS=0; FAIL=0; FAILED_NAMES=()
+C_GRN=$'\033[32m'; C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_DIM=$'\033[2m'; C_OFF=$'\033[0m'
+
+pass_t() { PASS=$((PASS + 1)); printf '%s[✓]%s %s\n' "$C_GRN" "$C_OFF" "$*"; }
+fail_t() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); printf '%s[✗]%s %s\n' "$C_RED" "$C_OFF" "$*"; }
+show()   { [ "$VERBOSE" = "1" ] && sed 's/^/      | /' "$1" || true; }
+
+# ---- 沙盒 ---------------------------------------------------------------------
+# 建一个 HOME + 一组桩命令。所有用例都从这里起步。
+new_sandbox() {
+    SB="$(mktemp -d)"; SBHOME="$SB/home"; SBBIN="$SB/bin"
+    mkdir -p "$SBHOME" "$SBBIN"
+    export STUB_LOG="$SB/calls.log"; : > "$STUB_LOG"
+
+    # pacman：默认「包都装了」，-Qqo 给出假归属
+    cat > "$SBBIN/pacman" <<'EOF'
+#!/bin/sh
+echo "[pacman] $*" >> "$STUB_LOG"
+case "$1" in
+  -Qq)  exit "${STUB_PACMAN_Q:-0}" ;;
+  -Qqo) echo "stub-owner" ;;
+  -Si)  exit 0 ;;
+esac
+exit 0
+EOF
+    # systemctl：ppd-power-saver-tune 当作已启用且 unit 是新版（After 里没有 ppd）
+    cat > "$SBBIN/systemctl" <<'EOF'
+#!/bin/sh
+echo "[systemctl] $*" >> "$STUB_LOG"
+case "$*" in
+  *"is-enabled ppd-power-saver-tune.service"*) exit 0 ;;
+  *"show -p After"*)                           echo "basic.target"; exit 0 ;;
+  *is-enabled*)                                exit 1 ;;
+  *is-active*)                                 exit 0 ;;
+esac
+exit 0
+EOF
+    printf '#!/bin/sh\necho "[sudo] $*" >> "$STUB_LOG"\nexit 0\n' > "$SBBIN/sudo"
+    chmod +x "$SBBIN"/*
+}
+
+# 在沙盒里跑 install.sh：run_install [参数...]
+run_install() {
+    env HOME="$SBHOME" PATH="$SBBIN:/usr/local/bin:/usr/bin:/bin" \
+        "$REPO_DIR/install.sh" "$@" > "$SB/out.log" 2>&1
+}
+
+cleanup_sandbox() { [ -n "${SB:-}" ] && rm -rf "$SB"; SB=""; }
+
+# ---- 1. 语法 ------------------------------------------------------------------
+t_syntax() {
+    local f bad=0
+    for f in install.sh scripts/lib.sh scripts/verify.sh scripts/rollback.sh scripts/selftest.sh; do
+        bash -n "$REPO_DIR/$f" || bad=$((bad + 1))
+    done
+    [ "$bad" -eq 0 ] && pass_t "bash -n 全部通过" || fail_t syntax "$bad 个脚本语法错误"
+}
+
+# ---- 2. 参数解析与退出码 -------------------------------------------------------
+t_args() {
+    local n=0
+    "$REPO_DIR/install.sh" --help >/dev/null 2>&1            || { fail_t args "--help 退出码非 0"; return; }
+    for bad_arg in --bogus --profile --profile= --profile=nope; do
+        "$REPO_DIR/install.sh" "$bad_arg" >/dev/null 2>&1 && n=$((n + 1))
+    done
+    [ "$n" -eq 0 ] && pass_t "非法参数/档位全部退出非 0" || fail_t args "$n 个非法参数被当成合法"
+}
+
+# ---- 3. HOME 缺失要给人话 ------------------------------------------------
+t_home_unset() {
+    new_sandbox
+    local out rc
+    out="$(env -u HOME "$REPO_DIR/install.sh" --dry-run 2>&1)"; rc=$?
+    cleanup_sandbox
+    if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'HOME 未设置'; then
+        pass_t "HOME 未设置：退出 1 且提示可读"
+    else
+        fail_t home "HOME 未设置时 rc=$rc，输出: $out"
+    fi
+}
+
+# ---- 4. dry-run 必须零写入 -----------------------------------------------------
+t_dry_run() {
+    new_sandbox
+    run_install --dry-run --yes
+    local n
+    n="$(find "$SBHOME" -mindepth 1 | wc -l)"
+    cleanup_sandbox
+    [ "$n" -eq 0 ] && pass_t "dry-run 零写入（沙盒 HOME 仍然空）" || fail_t dryrun "dry-run 写了 $n 个路径"
+}
+
+# ---- 5. 完整部署：渲染/符号链接/权限 -------------------------------------------
+t_deploy() {
+    new_sandbox
+    run_install --profile base --yes; local rc=$?
+    local err=()
+    [ "$rc" -eq 0 ] || err+=("exit=$rc")
+    grep -rlq '/home/user' "$SBHOME/.config" 2>/dev/null && err+=("占位符未渲染")
+    [ -L "$SBHOME/.config/niri/effects.kdl" ] || err+=("effects.kdl 不是符号链接")
+    [ "$(readlink "$SBHOME/.config/niri/effects.kdl")" = "effects_normal.kdl" ] || err+=("effects.kdl 指向错")
+    [ -x "$SBHOME/.config/niri/scripts/shell-action.sh" ] || err+=("shell-action.sh 不可执行")
+    [ -x "$SBHOME/.local/bin/niri-power-mode.sh" ] || err+=("niri-power-mode.sh 不可执行")
+    [ "$(stat -c '%a' "$SBHOME/.config/niri/config.kdl")" = "644" ] || err+=("config.kdl 权限不是 644")
+    grep -q "$SBHOME/.config/noctalia/templates" "$SBHOME/.config/noctalia/noctalia-config.toml" 2>/dev/null \
+        || err+=("toml 里的家目录没渲染成 $SBHOME")
+    show "$SB/out.log"; cleanup_sandbox
+    [ "${#err[@]}" -eq 0 ] && pass_t "完整部署：渲染/符号链接/可执行位/权限都正确" \
+                           || fail_t deploy "${err[*]}"
+}
+
+# ---- 6. 幂等：连跑两次，配置文件字节一致 ---------------------------------------
+t_idempotent() {
+    new_sandbox
+    run_install --profile base --yes
+    local a b
+    a="$(find "$SBHOME/.config" "$SBHOME/.local/bin" -type f -exec sha256sum {} + | sort)"
+    run_install --profile base --yes
+    b="$(find "$SBHOME/.config" "$SBHOME/.local/bin" -type f -exec sha256sum {} + | sort)"
+    cleanup_sandbox
+    [ "$a" = "$b" ] && pass_t "幂等：第二次部署后配置字节一致" || fail_t idem "两次部署结果不同"
+}
+
+# ---- 7. 备份 → 手改 → 覆盖 → 回滚 --------------------------------------------
+t_backup_rollback() {
+    new_sandbox
+    run_install --profile base --yes
+    echo '# 用户手改标记' >> "$SBHOME/.config/niri/binds.kdl"
+    run_install --profile base --yes
+    local bk
+    bk="$(ls -d "$SBHOME/.local/state/cachyosset/backups"/*/ 2>/dev/null | head -1)"
+    local err=()
+    [ -n "$bk" ] || err+=("第二次部署没有产生备份")
+    grep -q '# 用户手改标记' "$SBHOME/.config/niri/binds.kdl" && err+=("覆盖失败（手改还在）")
+    env HOME="$SBHOME" PATH="$SBBIN:$PATH" "$REPO_DIR/scripts/rollback.sh" latest --yes \
+        > "$SB/rb.log" 2>&1 || err+=("rollback 退出码非 0")
+    grep -q '# 用户手改标记' "$SBHOME/.config/niri/binds.kdl" || err+=("回滚没还原手改")
+    ls -d "$SBHOME/.local/state/cachyosset/backups"/*-pre-rollback >/dev/null 2>&1 \
+        || err+=("回滚前没留安全备份")
+    show "$SB/rb.log"; cleanup_sandbox
+    [ "${#err[@]}" -eq 0 ] && pass_t "备份 → 覆盖 → 回滚 latest 全链路" || fail_t rollback "${err[*]}"
+}
+
+# ---- 8. 备份失败必须中止，且不碰用户文件 ---------------------------------------
+t_backup_fail() {
+    new_sandbox
+    run_install --profile base --yes                       # 先装一遍，制造已有配置
+    printf 'MUST-SURVIVE\n' > "$SBHOME/.config/niri/config.kdl"
+    local before; before="$(sha256sum "$SBHOME/.config/niri/config.kdl")"
+    # 全新安装不会建 state 目录，先建出来再设成不可写，模拟磁盘满/权限坏
+    mkdir -p "$SBHOME/.local/state/cachyosset"
+    chmod 500 "$SBHOME/.local/state/cachyosset"            # 备份目录不可写
+    run_install --profile base --yes; local rc=$?
+    chmod 700 "$SBHOME/.local/state/cachyosset"
+    local after; after="$(sha256sum "$SBHOME/.config/niri/config.kdl")"
+    local err=()
+    [ "$rc" -eq 1 ] || err+=("退出码 $rc，预期 1")
+    [ "$before" = "$after" ] || err+=("用户文件被改写了")
+    grep -q '已中止' "$SB/out.log" || err+=("没有明确说已中止")
+    show "$SB/out.log"; cleanup_sandbox
+    [ "${#err[@]}" -eq 0 ] && pass_t "备份失败：中止 + 退出 1 + 原文件不动" || fail_t backupfail "${err[*]}"
+}
+
+# ---- 9. 写入被截断（ulimit -f）时原文件不动 ------------------------------------
+t_truncate() {
+    new_sandbox
+    mkdir -p "$SBHOME/.config"
+    local src="$SB/big.src"
+    : > "$src"
+    local i
+    for i in $(seq 1 200); do printf '%s\n' "$(head -c 200 /dev/zero | tr '\0' 'B')" >> "$src"; done
+    printf 'ORIGINAL\n' > "$SBHOME/.config/big.conf"
+
+    ( export HOME="$SBHOME" REPO_DIR="$REPO_DIR" DRY_RUN=0
+      # shellcheck source=lib.sh
+      . "$REPO_DIR/scripts/lib.sh"
+      ulimit -f 1
+      render_copy "$src" "$SBHOME/.config/big.conf" ) > "$SB/out.log" 2>&1
+    local rc=$?
+    local err=()
+    [ "$rc" -ne 0 ] || err+=("截断时返回了 0")
+    [ "$(cat "$SBHOME/.config/big.conf")" = "ORIGINAL" ] || err+=("原文件被截断覆盖")
+    [ "$(find "$SBHOME/.config" -name '.cachyosset.*' | wc -l)" -eq 0 ] || err+=("残留临时文件")
+    show "$SB/out.log"; cleanup_sandbox
+    [ "${#err[@]}" -eq 0 ] && pass_t "ulimit 截断：返回非 0、原文件不动、无临时残留" || fail_t truncate "${err[*]}"
+}
+
+# ---- 10. 基础服务 enable：服务名 ≠ 包名（历史 bug 回归）------------------------
+t_service_map() {
+    new_sandbox
+    run_install --profile base --yes
+    local err=() svc
+    for svc in power-profiles-daemon.service NetworkManager.service bluetooth.service; do
+        grep -q "enable --now $svc" "$STUB_LOG" || err+=("$svc 没被 enable")
+    done
+    # dry-run 也要把动作打出来（不能因为 dry-run 就整段跳过）
+    : > "$STUB_LOG"
+    run_install --profile base --dry-run
+    grep -q 'dry-run\] sudo systemctl enable --now bluetooth.service' "$SB/out.log" \
+        || err+=("dry-run 没打印 enable 动作")
+    show "$SB/out.log"; cleanup_sandbox
+    [ "${#err[@]}" -eq 0 ] && pass_t "服务 enable：三个 unit 都覆盖，dry-run 也打印" || fail_t svcmap "${err[*]}"
+}
+
+# ---- 11. 备份轮转 -------------------------------------------------------------
+t_rotation() {
+    new_sandbox
+    mkdir -p "$SBHOME/.config/niri"
+    local i
+    for i in 1 2 3 4 5; do
+        printf 'v%s\n' "$i" > "$SBHOME/.config/niri/config.kdl"
+        ( export HOME="$SBHOME" REPO_DIR="$REPO_DIR" DRY_RUN=0
+          . "$REPO_DIR/scripts/lib.sh"
+          KEEP_BACKUPS=3
+          backup_paths .config/niri ) >/dev/null 2>&1
+        sleep 1
+    done
+    local n; n="$(ls -1 "$SBHOME/.local/state/cachyosset/backups" 2>/dev/null | wc -l)"
+    cleanup_sandbox
+    [ "$n" -eq 3 ] && pass_t "备份轮转：KEEP_BACKUPS=3 时只留 3 份" || fail_t rotation "留了 $n 份，预期 3"
+}
+
+# ---- 12. 损坏备份：列表标出来、latest 跳过 ------------------------------------
+t_corrupt_backup() {
+    new_sandbox
+    run_install --profile base --yes
+    echo 'x' >> "$SBHOME/.config/niri/binds.kdl"
+    run_install --profile base --yes                       # 产生第二份备份
+    local all; all="$(ls -d "$SBHOME/.local/state/cachyosset/backups"/*/ | sort)"
+    local newest; newest="$(printf '%s\n' "$all" | tail -1)"
+    truncate -s 10 "${newest}home.tar.gz"                  # 弄坏最新的
+    local err=()
+    env HOME="$SBHOME" "$REPO_DIR/scripts/rollback.sh" > "$SB/list.log" 2>&1
+    grep -q '损坏，不可用' "$SB/list.log" || err+=("列表没标出损坏")
+    env HOME="$SBHOME" "$REPO_DIR/scripts/rollback.sh" "$(basename "$newest")" --yes \
+        > "$SB/rb.log" 2>&1 && err+=("损坏备份竟然还原成功")
+    env HOME="$SBHOME" "$REPO_DIR/scripts/rollback.sh" latest --yes > "$SB/rb2.log" 2>&1
+    grep -q "$(basename "$newest")" "$SB/rb2.log" && err+=("latest 挑中了损坏备份")
+    show "$SB/rb2.log"; cleanup_sandbox
+    [ "${#err[@]}" -eq 0 ] && pass_t "损坏备份：标注、拒绝还原、latest 跳过" || fail_t corrupt "${err[*]}"
+}
+
+# ---- 13. verify.sh 的退出码语义 ----------------------------------------------
+t_verify_exit() {
+    local err=()
+    new_sandbox
+    env HOME="$SBHOME" "$REPO_DIR/scripts/verify.sh" > "$SB/empty.log" 2>&1
+    [ $? -eq 1 ] || err+=("空 HOME 下 verify 没退出 1")
+    cleanup_sandbox
+
+    new_sandbox
+    run_install --profile base --yes
+    env HOME="$SBHOME" PATH="$SBBIN:/usr/local/bin:/usr/bin:/bin" \
+        CACHYOSSET_EXPECT_NYXURI=0 "$REPO_DIR/scripts/verify.sh" > "$SB/v.log" 2>&1
+    local rc=$?
+    [ "$rc" -eq 0 ] || err+=("--no-nyxuri 场景 verify 退出 $rc，预期 0")
+    grep -q '\[·\] nyxuri CLI 未部署' "$SB/v.log" || err+=("没把 nyxuri 缺失降级成 [·]")
+    show "$SB/v.log"; cleanup_sandbox
+    [ "${#err[@]}" -eq 0 ] && pass_t "verify 退出码：空 HOME→1，--no-nyxuri→0 且只提示" || fail_t verify "${err[*]}"
+}
+
+# ---- 14. 包清单可解析、无注释混入 ---------------------------------------------
+t_pkg_lists() {
+    local err=() f n
+    for f in "$REPO_DIR"/packages/*.txt; do
+        n="$(grep -vE '^\s*(#|$)' "$f" | tr -s ' \t' '\n' | grep -v '^$' | grep -cE '^\s*#')"
+        [ "$n" -eq 0 ] || err+=("$(basename "$f") 混入 $n 行注释")
+    done
+    [ "${#err[@]}" -eq 0 ] && pass_t "包清单解析干净（无注释/空行混入）" || fail_t pkgs "${err[*]}"
+}
+
+printf 'CachyOSset 自检 —— %s\n\n' "$REPO_DIR"
+t_syntax
+t_args
+t_home_unset
+t_dry_run
+t_deploy
+t_idempotent
+t_backup_rollback
+t_backup_fail
+t_truncate
+t_service_map
+t_rotation
+t_corrupt_backup
+t_verify_exit
+t_pkg_lists
+
+printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
+if [ "$FAIL" -gt 0 ]; then
+    printf '%s失败用例:%s\n' "$C_YEL" "$C_OFF"
+    printf '  - %s\n' "${FAILED_NAMES[@]}"
+    exit 1
+fi
+exit 0
