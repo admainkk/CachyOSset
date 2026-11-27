@@ -1,0 +1,14 @@
+[Unit]
+Description=Follow UPower profile: 60Hz on power-saver, restore on others
+After=niri.service graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/niri-power-mode.sh
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=graphical-session.target

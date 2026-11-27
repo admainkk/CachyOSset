@@ -1,0 +1,407 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# CachyOSset — 从零部署本机 niri + Noctalia 桌面（Nyxuri 基线 + 本机 profile）
+#
+#   ./install.sh --help          看全部选项
+#   ./install.sh --dry-run       只打印将要执行的动作
+#
+# 设计原则：
+#   * 幂等：重复执行不会重复破坏现场；覆盖前一定先备份。
+#   * 不猜硬件：GPU/内核相关包都放在可选组，默认不擅自动显示驱动。
+#   * 不静默失败：任一阶段失败只跳过该阶段并汇总，最后统一报告。
+# ==============================================================================
+
+set -uo pipefail
+
+REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib.sh
+. "$REPO_DIR/scripts/lib.sh"
+
+PROFILE="desktop"
+WITH_NYXURI=1
+NYXURI_OVERRIDE=""     # 命令行显式指定的 --no-nyxuri，优先级高于档位默认值
+WITH_FCITX5=0
+WITH_WALLPAPERS=0
+WITH_DEV=0
+WITH_DB=0
+WITH_GPU_NVIDIA=0
+WITH_POWER_TUNE=0
+SKIP_PACKAGES=0
+DRY_RUN=0
+ASSUME_YES=0
+FAILED_PHASES=()
+
+usage() {
+    cat <<'EOF'
+CachyOSset — CachyOS / Arch 上从零部署 niri + Noctalia 桌面
+
+用法: ./install.sh [选项]
+
+配置档:
+  --profile base      只装系统包 + 本机配置覆盖（不含 Nyxuri 插件生态）
+  --profile desktop   默认。base + Nyxuri 部署（fish/kitty/starship/主题/CLI）
+  --profile full      desktop + fcitx5 + 壁纸 + 开发工具
+
+可选组件（可与 --profile 组合，覆盖档位默认值）:
+  --with-fcitx5        输入法栈（fcitx5 + rime + 中文附加组件）
+  --with-wallpapers    壁纸插件（含视频壁纸 mpvpaper）
+  --with-dev           开发工具（neovim/nodejs/docker/ripgrep/fd ...）
+  --with-db            本地数据库（mysql + 客户端）
+  --with-gpu-nvidia    NVIDIA 驱动栈（仅独显机器；先看 docs/optional.md）
+  --with-power-tune    CPU 省电限频服务（systemd system 级，需要 sudo）
+  --no-nyxuri          即使 desktop/full 也不跑 nyxuri 部署
+
+其它:
+  --skip-packages      不装包（已装好依赖、只想重放配置时）
+  --dry-run            只打印，不改动系统
+  --yes                少问确认
+  -h, --help           显示本帮助
+
+示例:
+  ./install.sh                          # 全新机器：默认 desktop
+  ./install.sh --profile full --yes     # 一次装齐
+  ./install.sh --skip-packages          # 只重放配置
+  ./install.sh --with-power-tune        # 追加 CPU 限频服务
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --profile)
+            PROFILE="${2:-}"; shift 2 || die "--profile 需要参数"
+            ;;
+        --with-fcitx5)     WITH_FCITX5=1; shift ;;
+        --with-wallpapers) WITH_WALLPAPERS=1; shift ;;
+        --with-dev)        WITH_DEV=1; shift ;;
+        --with-db)         WITH_DB=1; shift ;;
+        --with-gpu-nvidia) WITH_GPU_NVIDIA=1; shift ;;
+        --with-power-tune) WITH_POWER_TUNE=1; shift ;;
+        --no-nyxuri)       NYXURI_OVERRIDE=0; shift ;;
+        --skip-packages)   SKIP_PACKAGES=1; shift ;;
+        --dry-run)         DRY_RUN=1; shift ;;
+        --yes|-y)          ASSUME_YES=1; shift ;;
+        -h|--help)         usage; exit 0 ;;
+        *)                 usage; die "未知参数: $1" ;;
+    esac
+done
+
+export DRY_RUN
+
+case "$PROFILE" in
+    base)    WITH_NYXURI=0 ;;
+    desktop) WITH_NYXURI=1 ;;
+    full)    WITH_NYXURI=1; WITH_FCITX5=1; WITH_WALLPAPERS=1; WITH_DEV=1 ;;
+    *)       die "未知档位: $PROFILE（可选 base / desktop / full）" ;;
+esac
+# 命令行显式 --no-nyxuri 覆盖档位默认值
+if [ -n "$NYXURI_OVERRIDE" ]; then WITH_NYXURI="$NYXURI_OVERRIDE"; fi
+
+# ------------------------------------------------------------------------------
+# 预检
+# ------------------------------------------------------------------------------
+preflight() {
+    log "预检"
+    [ "$(id -u)" -eq 0 ] && die "请勿以 root 运行。脚本会在需要时自己调用 sudo。"
+    have pacman || die "找不到 pacman：本脚本只适用于 CachyOS / Arch 系。"
+    [ -d "$REPO_DIR/upstream/nyxuri" ] || die "仓库不完整：缺少 upstream/nyxuri。请重新克隆本仓库。"
+
+    if [ -r /etc/os-release ] && grep -qi '^ID=cachyos' /etc/os-release; then
+        ok "系统: CachyOS"
+    else
+        warn "不是 CachyOS（按 Arch 系继续）。部分包名可能不同。"
+    fi
+
+    if have python3; then
+        local v
+        v="$(python3 -I -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+        ok "Python $v"
+        case "$v" in
+            3.1[1-9]|3.[2-9][0-9]|[4-9].*) ;;
+            *) warn "Nyxuri 需要 Python 3.11+，当前 $v（base 档位不受影响）" ;;
+        esac
+    else
+        warn "没有 python3（Nyxuri 部署与 nyxuri CLI 需要它）"
+    fi
+
+    if [ "$DRY_RUN" = "1" ]; then
+        warn "DRY-RUN：只打印，不修改系统"
+    fi
+    printf '\n'
+}
+
+confirm() {
+    [ "$ASSUME_YES" = "1" ] && return 0
+    [ ! -t 0 ] && return 0
+    local ans
+    read -r -p "$1 [Y/n] " ans || true
+    case "${ans:-y}" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+phase_fail() { FAILED_PHASES+=("$1"); warn "阶段失败: $1"; }
+
+# ------------------------------------------------------------------------------
+# 1. 系统包
+# ------------------------------------------------------------------------------
+pkg_list() {   # 读取 packages/<name>.txt，忽略注释与空行
+    local f="$REPO_DIR/packages/$1"
+    [ -f "$f" ] || return 0
+    grep -vE '^\s*(#|$)' "$f" | tr -s ' \t' '\n' | grep -v '^$' | sort -u
+}
+
+install_repo_pkgs() {
+    local names=() miss=() p
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        names+=("$p")
+        pacman -Qq "$p" >/dev/null 2>&1 || miss+=("$p")
+    done < <(pkg_list "$1")
+    [ "${#names[@]}" -eq 0 ] && return 0
+    if [ "${#miss[@]}" -eq 0 ]; then
+        ok "$1: 全部已安装（${#names[@]} 个）"
+        return 0
+    fi
+    log "$1: 安装 ${#miss[@]} 个包"
+    note "${miss[*]}"
+    if [ "$DRY_RUN" = "1" ]; then
+        run sudo pacman -S --needed --noconfirm "${miss[@]}"
+        return 0
+    fi
+    sudo pacman -S --needed --noconfirm "${miss[@]}" || { phase_fail "pacman $1"; return 1; }
+}
+
+aur_helper() {
+    for h in paru yay shelly; do have "$h" && { printf '%s' "$h"; return 0; }; done
+    return 1
+}
+
+install_aur_pkgs() {
+    local helper miss=() p
+    helper="$(aur_helper)" || { note "未找到 AUR 助手（paru/yay/shelly），跳过 $1"; return 0; }
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        pacman -Qq "$p" >/dev/null 2>&1 || miss+=("$p")
+    done < <(pkg_list "$1")
+    [ "${#miss[@]}" -eq 0 ] && { ok "$1: 全部已安装"; return 0; }
+    log "$1: 用 $helper 安装 ${miss[*]}"
+    run "$helper" -S --needed --noconfirm "${miss[@]}" || warn "$1 部分包安装失败（可稍后手装）"
+}
+
+phase_packages() {
+    if [ "$SKIP_PACKAGES" = "1" ]; then
+        ok "跳过装包（--skip-packages）"
+        return 0
+    fi
+    log "阶段 1/6：系统包"
+
+    install_repo_pkgs base.txt
+
+    [ "$WITH_NYXURI" = "1" ] && install_repo_pkgs nyxuri-deps.txt
+    [ "$WITH_FCITX5" = "1" ] && { install_repo_pkgs optional-fcitx5.txt; install_aur_pkgs optional-fcitx5-aur.txt; }
+    [ "$WITH_WALLPAPERS" = "1" ] && install_repo_pkgs optional-wallpapers.txt
+    [ "$WITH_DEV" = "1" ] && install_repo_pkgs optional-dev.txt
+    [ "$WITH_DB" = "1" ] && install_repo_pkgs optional-db.txt
+    [ "$WITH_GPU_NVIDIA" = "1" ] && install_repo_pkgs optional-gpu-nvidia.txt
+
+    # 基础服务（装完才有；失败不致命）
+    if [ "$DRY_RUN" != "1" ]; then
+        have systemctl && {
+            sudo systemctl enable --now power-profiles-daemon.service >/dev/null 2>&1 || true
+            sudo systemctl enable --now NetworkManager.service >/dev/null 2>&1 || true
+            sudo systemctl enable --now bluetooth.service >/dev/null 2>&1 || true
+        }
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# 2. Nyxuri 源码部署（提供 fish/kitty/starship/主题/nyxuri CLI）
+# ------------------------------------------------------------------------------
+phase_nyxuri() {
+    if [ "$WITH_NYXURI" != "1" ]; then
+        ok "跳过 Nyxuri 部署（档位/参数要求）"
+        return 0
+    fi
+    log "阶段 2/6：Nyxuri 配置部署"
+    local launcher="$REPO_DIR/upstream/nyxuri/launcher.sh"
+    [ -f "$launcher" ] || { phase_fail "nyxuri launcher 缺失"; return 1; }
+
+    run chmod +x "$launcher"
+    run mkdir -p "$HOME/.local/bin"
+    if [ "${DRY_RUN:-0}" = "1" ]; then
+        printf '   %s[dry-run]%s ln -sfn %s %s/.local/bin/nyxuri\n' "$C_DIM" "$C_OFF" "$launcher" "$HOME"
+    else
+        ln -sfn "$launcher" "$HOME/.local/bin/nyxuri"
+        ok "nyxuri CLI -> ~/.local/bin/nyxuri"
+    fi
+
+    # 只启用与本机桌面相关的插件。greeter / wallpapers 默认不碰：
+    #   greeter 会改 /etc/greetd（需要 root、会换掉登录管理器）
+    #   wallpapers 会下载壁纸包（体积大，属用户内容）
+    local plugins=(niri noctalia theme kitty fish starship fastfetch xdg-desktop-portal)
+    [ "$WITH_FCITX5" = "1" ] && plugins+=(fcitx5-rime)
+    [ "$WITH_WALLPAPERS" = "1" ] && plugins+=(wallpapers)
+
+    local p failed=0
+    for p in "${plugins[@]}"; do
+        if [ "$DRY_RUN" = "1" ]; then
+            printf '   %s[dry-run]%s NYXURI_AUTO_YES=1 nyxuri on %s\n' "$C_DIM" "$C_OFF" "$p"
+            continue
+        fi
+        if NYXURI_AUTO_YES=1 "$HOME/.local/bin/nyxuri" on "$p" </dev/null >/dev/null 2>&1; then
+            ok "nyxuri on $p"
+        else
+            warn "nyxuri on $p 失败（继续）"
+            failed=$((failed + 1))
+        fi
+    done
+    [ "$failed" -gt 0 ] && phase_fail "nyxuri on（$failed 个插件）"
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# 3. 本机 profile 覆盖（这台机器的 niri / Noctalia / 脚本 / 服务）
+# ------------------------------------------------------------------------------
+PHASE3_BACKUP=""
+
+phase_profile() {
+    log "阶段 3/6：本机配置覆盖"
+
+    local targets=(".config/niri" ".config/noctalia" ".config/kitty" ".config/fish"
+                   ".config/starship.toml" ".config/systemd/user" ".local/bin")
+    if confirm "覆盖前先备份现有配置到 ~/.local/state/cachyosset/backups/ ?"; then
+        backup_paths "${targets[@]}"
+    fi
+
+    local src name
+    for src in "$REPO_DIR/profile/config"/*; do
+        name="$(basename "$src")"
+        if [ -d "$src" ]; then
+            deploy_dir "$src" "$HOME/.config/$name"
+        else
+            render_copy "$src" "$HOME/.config/$name"
+        fi
+    done
+
+    # 用户级脚本 / systemd 单元
+    deploy_dir "$REPO_DIR/profile/local/bin" "$HOME/.local/bin"
+    deploy_dir "$REPO_DIR/profile/config/systemd/user" "$HOME/.config/systemd/user"
+
+    if [ "$DRY_RUN" != "1" ]; then
+        # 可执行位（仓库里的权限位在 clone 后可能丢）
+        find "$HOME/.config/niri/scripts" -type f \( -name '*.sh' -o -name '*.py' \) \
+            -exec chmod +x {} + 2>/dev/null || true
+        find "$HOME/.config/noctalia" -maxdepth 1 -type f -name '*.sh' \
+            -exec chmod +x {} + 2>/dev/null || true
+        chmod +x "$HOME/.config/noctalia/tools/"*.py 2>/dev/null || true
+        chmod +x "$HOME/.local/bin/niri-power-mode.sh" 2>/dev/null || true
+        ok "配置已落盘（/home/user 已渲染为 $HOME）"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# 4. 用户级服务（动态刷新率与电源档位联动）
+# ------------------------------------------------------------------------------
+phase_services() {
+    log "阶段 4/6：用户级服务"
+    if ! have systemctl; then
+        warn "没有 systemctl，跳过"
+        return 0
+    fi
+    run systemctl --user daemon-reload || true
+    if [ "$DRY_RUN" = "1" ]; then
+        printf '   %s[dry-run]%s systemctl --user enable --now niri-power-mode.service\n' "$C_DIM" "$C_OFF"
+        return 0
+    fi
+    if systemctl --user enable --now niri-power-mode.service >/dev/null 2>&1; then
+        ok "niri-power-mode.service 已启用（power-saver → 60Hz，其余档位 → monitor.kdl 原生模式）"
+    else
+        warn "niri-power-mode.service 启用失败，登录桌面后可手动: systemctl --user enable --now niri-power-mode.service"
+        phase_fail "niri-power-mode.service"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# 5. 可选：CPU 省电限频（system 级，需要 sudo）
+# ------------------------------------------------------------------------------
+phase_power_tune() {
+    if [ "$WITH_POWER_TUNE" != "1" ]; then
+        return 0
+    fi
+    log "阶段 5/6：CPU 省电限频服务（可选）"
+    if [ ! -d /sys/devices/system/cpu/intel_pstate ]; then
+        warn "本机没有 intel_pstate（非 Intel 或已改驱动），跳过 CPU 限频服务"
+        return 0
+    fi
+    run sudo install -Dm755 "$REPO_DIR/profile/optional/local/bin/ppd-power-saver-tune.sh" \
+        /usr/local/bin/ppd-power-saver-tune.sh
+    run sudo install -Dm644 "$REPO_DIR/profile/optional/systemd/system/ppd-power-saver-tune.service" \
+        /etc/systemd/system/ppd-power-saver-tune.service
+    run sudo systemctl daemon-reload
+    if [ "$DRY_RUN" = "1" ]; then
+        printf '   %s[dry-run]%s systemctl enable --now ppd-power-saver-tune.service\n' "$C_DIM" "$C_OFF"
+        return 0
+    fi
+    if sudo systemctl enable --now ppd-power-saver-tune.service >/dev/null 2>&1; then
+        ok "ppd-power-saver-tune.service 已启用（power-saver → no_turbo=1 + max_perf_pct=60）"
+    else
+        warn "服务启用失败；查看: journalctl -t ppd-power-saver-tune -n 50"
+        phase_fail "ppd-power-saver-tune.service"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# 6. 校验
+# ------------------------------------------------------------------------------
+phase_verify() {
+    log "阶段 6/6：校验"
+    if [ "$DRY_RUN" = "1" ]; then
+        note "dry-run 跳过校验"
+        return 0
+    fi
+    bash "$REPO_DIR/scripts/verify.sh" || warn "校验有告警，见上面输出"
+}
+
+# ------------------------------------------------------------------------------
+# 汇总
+# ------------------------------------------------------------------------------
+summary() {
+    printf '\n'
+    log "完成"
+    if [ "${#FAILED_PHASES[@]}" -gt 0 ]; then
+        warn "以下阶段有问题，请按提示处理："
+        local x; for x in "${FAILED_PHASES[@]}"; do printf '   - %s\n' "$x"; done
+    else
+        ok "所有阶段通过"
+    fi
+    if [ -n "${NEW_BACKUP_DIR:-}" ] && [ -d "${NEW_BACKUP_DIR:-/nonexistent}" ]; then
+        note "备份位置: $NEW_BACKUP_DIR"
+        note "回滚: $REPO_DIR/scripts/rollback.sh"
+    fi
+    cat <<EOF
+
+下一步:
+  1. 注销并重新登录 niri 会话（或重启），让 niri / 输入法 / 服务全部生效。
+  2. 首次进桌面先确认屏幕模式：
+       niri msg outputs | grep -E 'Output|Current mode'
+       60Hz 省电 / 180Hz 顺滑，手动切：
+       niri msg output "\$(niri msg outputs | grep -oP '^Output .*\\(\\K[^)]+' | head -1)" mode 2560x1600@60.001
+  3. 系统体检: nyxuri doctor
+  4. 详细说明: README.md · docs/hardware.md · docs/optional.md · docs/troubleshooting.md
+EOF
+}
+
+# ------------------------------------------------------------------------------
+main() {
+    printf '%s\n' "=============================================="
+    printf ' CachyOSset 部署 (%s)\n' "$PROFILE"
+    printf '%s\n\n' "=============================================="
+    preflight
+    phase_packages
+    phase_nyxuri
+    phase_profile
+    phase_services
+    phase_power_tune
+    phase_verify
+    summary
+}
+
+main

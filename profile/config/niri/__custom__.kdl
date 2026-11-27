@@ -1,0 +1,21 @@
+// Nyxuri Custom Configuration
+// 
+// Any modifications in this file will be safely preserved during system updates.
+// You can put your personal configuration habits here, for example:
+// 
+// 任何在此文件中的修改都会在系统更新时被安全保留。
+// 你可以把针对你个人习惯的配置写在这里，例如：
+// 
+// spawn-at-startup "fcitx5" "-d"
+// spawn-at-startup "easyeffects" "--gapplication-service"
+// 
+// window-rule {
+//     match app-id="my-custom-app"
+//     open-floating true
+// }
+
+// ===== 输入法 (fcitx5) =====
+// Wayland 下 fcitx5 未激活时抓不到 Ctrl+Space，交给 niri 转发，保证任意终端的首个 Ctrl+Space 都能唤醒中文
+binds {
+    Ctrl+Space hotkey-overlay-title="输入法中英文切换 (fcitx5)" { spawn "fcitx5-remote" "-t"; }
+}

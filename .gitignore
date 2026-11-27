@@ -1,0 +1,11 @@
+# 安装器运行时产物（备份/状态不入库）
+*.tmp
+*.cachyosset.tmp
+
+# 用户放的源码压缩包（upstream/ 已是解包后的快照）
+*.zip
+
+# 常见杂物
+__pycache__/
+*.pyc
+.DS_Store

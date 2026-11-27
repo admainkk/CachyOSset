@@ -1,0 +1,2 @@
+# 可选：Rime 雾凇拼音方案（Nyxuri 的 fcitx5-rime 插件声明的 AUR 包）
+rime-ice-git

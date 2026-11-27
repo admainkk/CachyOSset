@@ -1,0 +1,18 @@
+[Unit]
+# 注意：这里刻意不写 After=/Wants=power-profiles-daemon.service。
+# 旧版写了这两行，在本机（CachyOS + power-profiles-daemon 0.30）形成 ordering
+# cycle，boot 时整个启动任务被 systemd 删掉 —— 表现为 enabled 但永远 inactive、
+# ExecMainStartTimestamp 为空。
+# 档位改用 busctl 轮询读取，服务先起也能自己等到 PPD 就绪。
+Description=Extra CPU power caps while PowerProfiles profile is power-saver
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ppd-power-saver-tune.sh
+Restart=always
+RestartSec=5
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

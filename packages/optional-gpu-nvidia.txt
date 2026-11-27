@@ -1,0 +1,18 @@
+# ==============================================================================
+# 可选：NVIDIA 独显栈（--with-gpu-nvidia）
+#
+# ⚠️ 只在「内屏/外屏接在 NVIDIA 上」的机器需要。装之前先确认：
+#      ls /sys/class/drm/ | grep -E '^card[0-9]-'
+#      readlink -f /sys/class/drm/card*-eDP-*/device
+#
+# ⚠️ 内核模块必须和内核版本严格对应（nvidia-open 走 DKMS 或 cachyos 预编译包）。
+#    本机实测组合：linux-cachyos 7.2.11 + linux-cachyos-nvidia-open 7.2.11。
+#    升级内核后必须同时升级对应 nvidia 包，否则黑屏进不了桌面。
+# ==============================================================================
+nvidia-utils
+lib32-nvidia-utils
+opencl-nvidia
+lib32-opencl-nvidia
+libva-nvidia-driver
+nvidia-settings
+nvidia-prime

@@ -1,0 +1,11 @@
+# ==============================================================================
+# 可选：中文输入法栈（--with-fcitx5）
+# niri 的 config.kdl 里已经 export GTK_IM_MODULE/QT_IM_MODULE/XMODIFIERS=fcitx，
+# 装了这套才会真正生效。
+# ==============================================================================
+fcitx5
+fcitx5-gtk
+fcitx5-qt
+fcitx5-configtool
+fcitx5-chinese-addons
+fcitx5-rime
