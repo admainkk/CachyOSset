@@ -38,6 +38,8 @@ end
 
 # 查看代理状态
 function proxy_status
+    # 注意：下面 `curl cip.cc` 会把你的**公网出口 IP** 发给第三方（cip.cc）。
+    # 介意隐私就把那行删掉，或换成本地查询（如 `curl ifconfig.me` 同样会外发）。
     echo "--- 代理环境变量 (Proxy Env) ---"
     for var in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
         if set -q $var

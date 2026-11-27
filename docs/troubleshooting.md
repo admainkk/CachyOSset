@@ -217,6 +217,8 @@ sudo systemctl enable --now mysqld
 如果之前初始化失败留下了半成品数据目录：
 
 ```bash
+# ⚠️ 这会删除 /var/lib/mysql 下所有数据库数据，只在确认是废弃的半成品目录时使用。
+#    已有数据库请先备份：mysqldump --all-databases > backup.sql
 sudo rm -rf /var/lib/mysql/*
 sudo systemctl start mysqld          # 会重新初始化
 ```

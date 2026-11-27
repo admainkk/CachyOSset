@@ -246,13 +246,15 @@ phase_packages() {
     [ "$WITH_DB" = "1" ] && install_repo_pkgs optional-db.txt
     [ "$WITH_GPU_NVIDIA" = "1" ] && install_repo_pkgs optional-gpu-nvidia.txt
 
-    # 基础服务（装完才有；失败不致命）
-    if [ "$DRY_RUN" != "1" ]; then
-        have systemctl && {
-            sudo systemctl enable --now power-profiles-daemon.service >/dev/null 2>&1 || true
-            sudo systemctl enable --now NetworkManager.service >/dev/null 2>&1 || true
-            sudo systemctl enable --now bluetooth.service >/dev/null 2>&1 || true
-        }
+    # 基础服务：只 enable 已安装的，且把动作打印出来（不再静默 sudo）
+    if [ "$DRY_RUN" != "1" ] && have systemctl; then
+        local svc
+        for svc in power-profiles-daemon.service NetworkManager.service bluetooth.service; do
+            pacman -Qq "${svc%.service}" >/dev/null 2>&1 || continue
+            systemctl is-enabled "$svc" >/dev/null 2>&1 && continue
+            note "启用系统服务: $svc"
+            sudo systemctl enable --now "$svc" >/dev/null 2>&1 || warn "启用 $svc 失败（不影响桌面）"
+        done
     fi
 }
 

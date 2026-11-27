@@ -1,6 +1,9 @@
 # CachyOSset
 
-一台 **MECHREVO 极光系列（i7-13700HX + RTX 5060 Laptop）** 上的 CachyOS 桌面配置，从零可复现。
+一台**双显卡笔记本（Intel 核显 + NVIDIA 独显，内屏硬连在独显上）** 上的 CachyOS 桌面配置，从零可复现。
+
+> 硬件细节已脱敏成模板（见 `docs/hardware.md`）：里面只留**换机器仍然成立的结论**，
+> 不留任何可识别设备的信息。
 
 上游是 [Nyxuri](https://github.com/ech678/Nyxuri)（插件化 niri/Noctalia 桌面配置系统）——
 本仓库 = **Nyxuri 完整源码（`upstream/`）** + **这台机器验证过的实际配置（`profile/`）** + **一个能一次跑完的安装器（`install.sh`）**。
@@ -16,12 +19,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 机型 | MECHREVO JIGUANG Series（机械革命 极光） |
-| CPU | Intel Core i7-13700HX（24 逻辑核，`intel_pstate`） |
-| GPU | Intel UHD 770 核显 **+** NVIDIA RTX 5060 Laptop |
-| 内屏 | AUO B160QANAA.L，2560x1600，60Hz / 180Hz 两档，缩放 1.5 |
+| 机型 | 双显卡笔记本（参考机器：Intel 核显 + NVIDIA 独显） |
+| CPU | Intel（`intel_pstate`，24 逻辑核） |
+| GPU | 核显（闲置）+ 独显（驱动内屏） |
+| 内屏 | 2560x1600，60Hz / 180Hz 两档，缩放 1.5 |
 | 引导 | UEFI + GRUB，根分区 btrfs |
-| 桌面 | niri 26.04 + Noctalia 5.3.0 |
+| 桌面 | niri + Noctalia（Wayland） |
 | 终端 / 输入法 | kitty / fcitx5 |
 
 **三条会咬人的硬件事实**（详见 `docs/hardware.md`）：
@@ -52,7 +55,7 @@
 
 ```bash
 # 1. 取仓库
-git clone git@github.com:admainkk/CachyOSset.git ~/CachyOSset
+git clone git@github.com:<你的账号>/CachyOSset.git ~/CachyOSset
 cd ~/CachyOSset
 
 # 2. 先干跑一遍，确认它要动什么（强烈建议）

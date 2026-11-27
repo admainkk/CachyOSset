@@ -9,3 +9,6 @@
 __pycache__/
 *.pyc
 .DS_Store
+
+# pi 会话/子 agent 的项目本地状态
+.pi/

@@ -128,6 +128,12 @@ render_copy() {
         return 1
     fi
 
+    # mktemp 建的是 0600，mv 会把该权限带到目标文件上。
+    # 配置不敏感，应与源文件保持一致（通常 644），否则用户看到的是一堆 -rw-------。
+    local src_mode
+    src_mode="$(stat -c '%a' "$src" 2>/dev/null || echo 644)"
+    chmod "$src_mode" "$real_dest" 2>/dev/null || true
+
     return 0
 }
 
@@ -242,12 +248,13 @@ backup_paths() {
         return 1
     fi
 
-    if ! tar -czf "$NEW_BACKUP_DIR/home.tar.gz" -C "$HOME" "${existing[@]}" 2>/dev/null; then
+    # 备份里是用户配置的完整副本：默认 077，别让同机其他用户读到。
+    ( umask 077 && tar -czf "$NEW_BACKUP_DIR/home.tar.gz" -C "$HOME" "${existing[@]}" 2>/dev/null ) || {
         warn "备份打包失败"
         rm -rf "$NEW_BACKUP_DIR" 2>/dev/null
         NEW_BACKUP_DIR=""
         return 1
-    fi
+    }
 
     # 打包后立刻自检：拦截 tar 被中断留下的截断归档
     if ! tar -tzf "$NEW_BACKUP_DIR/home.tar.gz" >/dev/null 2>&1; then
