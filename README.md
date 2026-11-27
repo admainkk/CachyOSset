@@ -101,8 +101,11 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 | `--no-nyxuri` | 即使 desktop/full 也不跑 `nyxuri on` |
 | `--skip-packages` | 不装包，只重放配置（已装好依赖时用） |
 | `--dry-run` | 只打印，**真正零写入**（连空目录都不建） |
-| `--yes` | 少问确认 |
+| `--yes` | 不问确认直接跑（非交互环境本来就自动跳过确认）|
 | `--allow-no-backup` | 备份失败也继续覆盖（**默认中止**，磁盘满时慎用） |
+
+装包/覆盖前会先打印一份计划（档位、可选组件、会覆盖哪些路径、备份位置）并等你确认；
+非交互（管道 / CI）自动放行，`--yes` 直接跳过。
 
 常见组合：
 

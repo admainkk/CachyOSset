@@ -72,7 +72,7 @@ CachyOSset — CachyOS / Arch 上从零部署 niri + Noctalia 桌面
 其它:
   --skip-packages      不装包（已装好依赖、只想重放配置时）
   --dry-run            只打印，不改动系统
-  --yes                少问确认
+  --yes                不问确认直接跑（非交互环境自动跳过确认）
   --allow-no-backup    备份失败也继续覆盖（默认中止；磁盘满时慎用）
   -h, --help           显示本帮助
 
@@ -180,6 +180,34 @@ confirm() {
     case "${ans:-y}" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
 
+# 真正动手前确认一次计划。dry-run 与 --yes 不打断，非交互（管道/CI）自动放行。
+# 这是 --yes / ASSUME_YES 的唯一生效点，没有它 --yes 就是个空开关。
+confirm_plan() {
+    [ "$DRY_RUN" = "1" ] && return 0
+    [ "$ASSUME_YES" = "1" ] && return 0
+    [ -t 0 ] || return 0
+
+    printf '\n将要执行:\n'
+    note "档位: $PROFILE$( [ "$WITH_NYXURI" = "1" ] && printf '（含 Nyxuri 部署）' || printf '（不含 Nyxuri）' )"
+    local comps=()
+    [ "$WITH_FCITX5" = "1" ] && comps+=("输入法")
+    [ "$WITH_WALLPAPERS" = "1" ] && comps+=("壁纸")
+    [ "$WITH_DEV" = "1" ] && comps+=("开发工具")
+    [ "$WITH_DISPLAY" = "1" ] && comps+=("外接屏亮度")
+    [ "$WITH_DB" = "1" ] && comps+=("数据库")
+    [ "$WITH_GPU_NVIDIA" = "1" ] && comps+=("NVIDIA 驱动")
+    [ "$WITH_POWER_TUNE" = "1" ] && comps+=("CPU 限频服务")
+    [ "${#comps[@]}" -gt 0 ] && note "可选组件: ${comps[*]}"
+    [ "$SKIP_PACKAGES" = "1" ] && note "不装包（--skip-packages）"
+    note "会覆盖: ~/.config/{niri,noctalia,kitty,fish,starship.toml,systemd/user} 与 ~/.local/bin"
+    note "覆盖前会先备份到 ${BACKUP_ROOT}（备份失败则中止）"
+    printf '\n'
+    if ! confirm "确认继续？"; then
+        warn "已取消，未做任何修改"
+        exit 1
+    fi
+}
+
 phase_fail() { FAILED_PHASES+=("$1"); warn "阶段失败: $1"; }
 
 # ------------------------------------------------------------------------------
@@ -232,7 +260,7 @@ ensure_aur_helper() {
 }
 
 install_aur_pkgs() {
-    local helper miss=() p
+    local helper names=() miss=() p
     if ! ensure_aur_helper; then
         warn "未找到 AUR 助手（paru/yay/shelly），纯 Arch 需先手装 paru 或 yay。跳过 $1"
         return 0
@@ -240,9 +268,11 @@ install_aur_pkgs() {
     helper="$(aur_helper)"
     while IFS= read -r p; do
         [ -n "$p" ] || continue
+        names+=("$p")
         pacman -Qq "$p" >/dev/null 2>&1 || miss+=("$p")
     done < <(pkg_list "$1")
-    [ "${#miss[@]}" -eq 0 ] && { ok "$1: 全部已安装"; return 0; }
+    [ "${#names[@]}" -eq 0 ] && return 0
+    [ "${#miss[@]}" -eq 0 ] && { ok "$1: 全部已安装（${#names[@]} 个）"; return 0; }
     log "$1: 用 $helper 安装 ${miss[*]}"
     run "$helper" -S --needed --noconfirm "${miss[@]}" || warn "$1 部分包安装失败（可稍后手装）"
 }
@@ -265,12 +295,17 @@ phase_packages() {
     [ "$WITH_GPU_NVIDIA" = "1" ] && install_repo_pkgs optional-gpu-nvidia.txt
 
     # 基础服务：只 enable 已安装的，且把动作打印出来（不再静默 sudo）
+    # 服务名 ≠ 包名：bluetooth.service 由 bluez 提供，没有叫 bluetooth 的包。
+    # 用服务名去掉 .service 去 pacman -Qq 查，会把 bluez 永久漏掉。
     if [ "$DRY_RUN" != "1" ] && have systemctl; then
-        local svc
-        for svc in power-profiles-daemon.service NetworkManager.service bluetooth.service; do
-            pacman -Qq "${svc%.service}" >/dev/null 2>&1 || continue
+        local entry svc pkg
+        for entry in power-profiles-daemon.service:power-profiles-daemon \
+                     NetworkManager.service:NetworkManager \
+                     bluetooth.service:bluez; do
+            svc="${entry%%:*}"; pkg="${entry##*:}"
+            pacman -Qq "$pkg" >/dev/null 2>&1 || continue
             systemctl is-enabled "$svc" >/dev/null 2>&1 && continue
-            note "启用系统服务: $svc"
+            note "启用系统服务: $svc（包 $pkg）"
             sudo systemctl enable --now "$svc" >/dev/null 2>&1 || warn "启用 $svc 失败（不影响桌面）"
         done
     fi
@@ -324,8 +359,6 @@ phase_nyxuri() {
 # ------------------------------------------------------------------------------
 # 3. 本机 profile 覆盖（这台机器的 niri / Noctalia / 脚本 / 服务）
 # ------------------------------------------------------------------------------
-PHASE3_BACKUP=""
-
 phase_profile() {
     log "阶段 3/6：本机配置覆盖"
 
@@ -478,6 +511,7 @@ main() {
     printf ' CachyOSset 部署 (%s)\n' "$PROFILE"
     printf '%s\n\n' "=============================================="
     preflight
+    confirm_plan
     phase_packages
     phase_nyxuri
     phase_profile
