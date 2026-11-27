@@ -641,3 +641,236 @@ mkdir -p /tmp/s/__pycache__ && printf x > /tmp/s/__pycache__/a.pyc && printf 'a=
 bash -c '. scripts/lib.sh; REPO_DIR=$PWD; deploy_dir /tmp/s /tmp/d'
 find /tmp/d -type f      # 只应出现 ok.py
 ```
+
+---
+
+## 21. 脚本报「成功」但文件根本没写进去
+
+### 症状
+
+`install.sh` 结尾打印「所有阶段通过」，退出码 0，但 `~/.config/niri/` 里没东西，
+或者只有一部分。早期版本的日志里会有一堆 `Permission denied` 但照样报成功。
+
+### 原因
+
+写盘动作（`mkdir` / `sed` / `mv`）的返回值没被检查，失败后继续往下走，
+最后汇总只看「有没有抛异常」而不是「有没有出错」。
+
+### 现在的行为
+
+`scripts/lib.sh` 里任何写盘失败都会：
+
+1. 累加内部错误计数，并把具体路径打到 stderr；
+2. 让所在阶段计入 `FAILED_PHASES`；
+3. 最终 `install.sh` **退出码为 1**，并列出失败阶段。
+
+### 验证
+
+```sh
+rm -rf /tmp/ro && mkdir -p /tmp/ro && chmod 555 /tmp/ro
+HOME=/tmp/ro ./install.sh --skip-packages --no-nyxuri --yes; echo "exit=$?"
+# 期望 exit=1，并且有「无法写入目标」或「阶段失败」字样
+chmod 755 /tmp/ro
+```
+
+---
+
+## 22. 文件被截断成一半（`ulimit -f` / 磁盘满）
+
+### 症状
+
+部署后 `rules.kdl` 只有 4096 字节（源文件 13331 字节），`niri validate` 才报错。
+脚本自己却报成功。
+
+### 原因
+
+`sed` 写临时文件时被 `SIGXFSZ`（文件大小超限）或 `ENOSPC`（磁盘满）打断，
+留下半截文件。老版本直接 `mv` 上去了，等于把用户配置毁掉。
+
+### 现在的行为
+
+- 渲染用 `mktemp` 生成不可预测的临时文件名；
+- 渲染后检查退出码 + 结果非空；
+- 任何一步不对就**丢弃临时文件，原文件一个字节都不动**；
+- 异常退出时 trap 清理所有临时文件。
+
+### 验证
+
+```sh
+rm -rf /tmp/t && mkdir -p /tmp/t/.config/niri
+printf 'GOOD\n%.0s' {1..400} > /tmp/t/.config/niri/rules.kdl
+before=$(stat -c%s /tmp/t/.config/niri/rules.kdl)
+HOME=/tmp/t bash -c 'ulimit -f 4; exec ./install.sh --skip-packages --no-nyxuri --yes'
+after=$(stat -c%s /tmp/t/.config/niri/rules.kdl)
+echo "$before -> $after"     # 两者必须相同
+```
+
+---
+
+## 23. 备份失败却照样覆盖了配置
+
+### 症状
+
+磁盘满、`~/.local/state` 不可写、或者备份目录权限不对时，老版本会 `warn` 一句
+「另存当前状态失败」然后继续覆盖。结果：用户配置没了，备份也没有。
+
+### 现在的行为
+
+**备份失败 = 中止覆盖。** 这是硬规则。
+
+```sh
+# 默认：备份失败就退出，文件不动
+./install.sh
+
+# 确实不要备份（例如一次性容器里试跑）
+./install.sh --allow-no-backup
+```
+
+### 验证
+
+```sh
+rm -rf /tmp/b && mkdir -p /tmp/b/.config/niri && echo OLD > /tmp/b/.config/niri/rules.kdl
+mkdir -p /tmp/b/.local/state/cachyosset/backups
+chmod 555 /tmp/b/.local/state/cachyosset/backups
+HOME=/tmp/b ./install.sh --skip-packages --no-nyxuri --yes; echo "exit=$?"
+head -1 /tmp/b/.config/niri/rules.kdl    # 必须还是 OLD
+chmod 755 /tmp/b/.local/state/cachyosset/backups
+```
+
+---
+
+## 24. 回滚用了一个被截断的备份
+
+### 症状
+
+`rollback.sh` 解包到一半失败，或者只还原了一部分文件。
+
+### 原因
+
+备份 tar 在打包时被中断（`Ctrl-C`、磁盘满），留下一个**能读开头但读不完**的归档。
+老版本直接 `tar -x` 就用了。
+
+### 现在的行为
+
+- 打包后立刻 `tar -tzf` 自检，读不全就丢弃整个备份目录；
+- `rollback.sh` 用 `backup_is_valid()` 过滤：归档必须能完整读取 + 有 `paths.txt`；
+- 列备份时损坏的会标 `[损坏，不可用]`；
+- `latest` **跳过**损坏备份；
+- 还原前另存当前状态，另存失败则中止（回滚本身也必须可撤销）。
+
+### 验证
+
+```sh
+# 造一个截断备份，latest 不应选中它
+head -c 100 <某个有效备份>/home.tar.gz > /tmp/bad.tar.gz
+```
+
+---
+
+## 25. `ppd-power-saver-tune.service` 一直 enabled 但永远 inactive
+
+### 症状
+
+```sh
+systemctl is-enabled ppd-power-saver-tune.service   # enabled
+systemctl is-active  ppd-power-saver-tune.service   # inactive
+systemctl status     ppd-power-saver-tune.service
+# Active: inactive (dead)
+# 日志: Found ordering cycle ... Job ppd-power-saver-tune.service/start deleted to break ordering cycle
+```
+
+省电档（power-saver）下 CPU 并没有被限频，`no_turbo` / `max_perf_pct` 不变。
+
+### 原因
+
+旧版 unit 写了：
+
+```ini
+After=power-profiles-daemon.service
+Wants=power-profiles-daemon.service
+```
+
+在本机（CachyOS + power-profiles-daemon 0.30）形成 **ordering cycle**：
+`ppd-power-saver-tune → power-profiles-daemon → multi-user.target → ppd-power-saver-tune`。
+systemd 为打破循环直接**删掉**这个启动任务，于是服务永远起不来，`enabled` 只是残留状态。
+
+### 解决
+
+仓库里的 unit 已去掉这两行（档位改用 `busctl` 轮询，服务先起也能自己等到 PPD 就绪）。
+把新版装上去：
+
+```bash
+cd ~/CachyOSset
+sudo cp -a /etc/systemd/system/ppd-power-saver-tune.service \
+           /etc/systemd/system/ppd-power-saver-tune.service.bak.$(date +%Y%m%d-%H%M%S)
+sudo install -Dm644 profile/optional/systemd/system/ppd-power-saver-tune.service \
+                    /etc/systemd/system/ppd-power-saver-tune.service
+sudo install -Dm755 profile/optional/local/bin/ppd-power-saver-tune.sh \
+                    /usr/local/bin/ppd-power-saver-tune.sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now ppd-power-saver-tune.service
+```
+
+### 验证
+
+```sh
+systemctl is-active ppd-power-saver-tune.service   # active
+journalctl -t ppd-power-saver-tune -n 20 --no-pager
+cat /sys/devices/system/cpu/intel_pstate/no_turbo /sys/devices/system/cpu/intel_pstate/max_perf_pct
+```
+
+`scripts/verify.sh` 现在会自动认出这种旧版 unit，直接报 `[✗]` 并给出修复命令。
+
+---
+
+## 26. VRR 显示 `disabled`，但 `monitor.kdl` 写的是 `on-demand=true`
+
+### 症状
+
+```sh
+niri msg outputs | grep -i variable
+# Variable refresh rate: supported, disabled
+```
+
+而配置里明明是：
+
+```kdl
+output "eDP-1" {
+    variable-refresh-rate on-demand=true
+}
+```
+
+### 原因（这不是故障）
+
+`on-demand` 的语义是**「只在屏上出现了匹配 `variable-refresh-rate` 窗口规则的窗口时才开 VRR」**，
+不是「一直开」。所以桌面上只有终端、编辑器这类不匹配规则的窗口时，
+`vrr_enabled` 就是 `false`。
+
+规则在 `rules.kdl`，匹配的是浏览器和游戏一类：
+
+```kdl
+window-rule {
+    match app-id=r#"^(brave.*|zen.*|firefox.*)$"#
+    variable-refresh-rate true
+}
+```
+
+### 怎么确认它工作
+
+开一个浏览器窗口（或用视频全屏），再查：
+
+```sh
+niri msg -j outputs | python3 -c "import json,sys; d=json.load(sys.stdin); [print(k, v['vrr_supported'], v['vrr_enabled']) for k,v in d.items()]"
+```
+
+`vrr_enabled` 应该变成 `true`。
+
+### 想让 VRR 一直开
+
+```kdl
+output "eDP-1" {
+    variable-refresh-rate on-demand=false
+}
+```
+
+但常开 VRR 会更费电，笔记本上一般不值。

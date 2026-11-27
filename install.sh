@@ -13,6 +13,20 @@
 
 set -uo pipefail
 
+# HOME 是后面一切路径的基础。在 source lib.sh 之前先检查，
+# 否则只会得到一句难懂的「HOME: 未绑定的变量」。
+if [ -z "${HOME:-}" ]; then
+    printf '\033[31m[✗]\033[0m 环境变量 HOME 未设置。\n' >&2
+    printf '      请用正常登录的 shell 运行（sudo -E 或 env HOME=/home/你的用户名）。\n' >&2
+    exit 1
+fi
+case "$HOME" in
+    /*) ;;
+    *)  printf '\033[31m[✗]\033[0m HOME 必须是绝对路径，当前为 %s\n' "$HOME" >&2; exit 1 ;;
+esac
+
+export HOME
+
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib.sh
 . "$REPO_DIR/scripts/lib.sh"
@@ -30,6 +44,8 @@ WITH_POWER_TUNE=0
 SKIP_PACKAGES=0
 DRY_RUN=0
 ASSUME_YES=0
+# 备份失败时是否仍允许覆盖。默认 0（宁可不装，也不能把用户配置弄丢）
+ALLOW_NO_BACKUP=0
 FAILED_PHASES=()
 
 usage() {
@@ -57,6 +73,7 @@ CachyOSset — CachyOS / Arch 上从零部署 niri + Noctalia 桌面
   --skip-packages      不装包（已装好依赖、只想重放配置时）
   --dry-run            只打印，不改动系统
   --yes                少问确认
+  --allow-no-backup    备份失败也继续覆盖（默认中止；磁盘满时慎用）
   -h, --help           显示本帮助
 
 示例:
@@ -92,6 +109,7 @@ while [ "$#" -gt 0 ]; do
         --skip-packages)   SKIP_PACKAGES=1; shift ;;
         --dry-run)         DRY_RUN=1; shift ;;
         --yes|-y)          ASSUME_YES=1; shift ;;
+        --allow-no-backup) ALLOW_NO_BACKUP=1; shift ;;
         -h|--help)         usage; exit 0 ;;
         *)                 usage; die "未知参数: $1" ;;
     esac
@@ -416,10 +434,10 @@ phase_verify() {
         note "dry-run 跳过校验"
         return 0
     fi
-    # verify 的非零退出必须计入失败，不能只 warn —— 否则同一屏会出现
-    # 「[✗] niri validate 失败」和「[✓] 所有阶段通过」。
+    # verify 的硬失败才能计入阶段失败；纯告警不该把部署判为失败。
+    export CACHYOSSET_EXPECT_NYXURI="$WITH_NYXURI"
     if ! bash "$REPO_DIR/scripts/verify.sh"; then
-        phase_fail "校验（见上面 [✗]/[!] 行）"
+        phase_fail "校验（见上面 [✗] 行）"
         return 1
     fi
     return 0
@@ -467,6 +485,13 @@ main() {
     phase_power_tune
     phase_verify
     summary
+
+    # 有任何一个阶段失败就不能报成功。调用方（脚本 / CI）靠退出码判断。
+    if [ "${#FAILED_PHASES[@]}" -gt 0 ]; then
+        return 1
+    fi
+    return 0
 }
 
 main
+exit $?

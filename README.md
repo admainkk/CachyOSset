@@ -100,8 +100,9 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 | `--with-power-tune` | CPU 省电限频服务（system 级，需 sudo） |
 | `--no-nyxuri` | 即使 desktop/full 也不跑 `nyxuri on` |
 | `--skip-packages` | 不装包，只重放配置（已装好依赖时用） |
-| `--dry-run` | 只打印，不改系统 |
+| `--dry-run` | 只打印，**真正零写入**（连空目录都不建） |
 | `--yes` | 少问确认 |
+| `--allow-no-backup` | 备份失败也继续覆盖（**默认中止**，磁盘满时慎用） |
 
 常见组合：
 
@@ -170,8 +171,10 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 
 ```bash
 ./scripts/verify.sh                # 只读检查：语法/文件/服务/显示/电源
-./scripts/rollback.sh              # 列出备份
-./scripts/rollback.sh latest       # 还原最近一次（会先把当前状态再备份一份）
+./scripts/rollback.sh              # 列出备份（损坏的会标出来）
+./scripts/rollback.sh latest       # 还原最近一次有效备份（会先把当前状态再备份一份）
+./scripts/rollback.sh latest --yes # 同上，不交互（脚本里用）
+./scripts/rollback.sh 20250101-1200 --yes
 ```
 
 备份位置：`~/.local/state/cachyosset/backups/<时间戳>/home.tar.gz`（含 `paths.txt` 清单）。
@@ -179,6 +182,23 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 
 **自动轮转**：只保留最近 10 份（`rollback.sh` 产生的 `*-pre-rollback` 也算），
 可用 `CACHYOSSET_KEEP_BACKUPS=<n>` 调整。
+
+### 退出码与失败语义
+
+| 情形 | 行为 |
+| --- | --- |
+| 配置写入失败 / 备份失败 / `niri validate` 不过 | `install.sh` **退出码 1**，并列出失败阶段 |
+| `verify.sh` 只有 `[!]` 告警 | 退出码 0（告警不等于故障，比如某软件没装） |
+| `verify.sh` 出现 `[✗]` | 退出码 1 |
+| `rollback.sh` 备份损坏 / 安全备份失败 | 退出码 1，**且绝不覆盖**你的当前文件 |
+
+被 `ulimit -f`、磁盘满、信号打断的半截写入：临时文件丢弃、**原文件保持不动**，不会出现
+“文件被截断但脚本报成功”。
+
+### 回滚的边界（重要）
+
+回滚只恢复备份**包含**的路径内容；备份之后你新创建的文件**不会被删除**
+（避免误删你后来加的东西）。要彻底还原到某个时点，回滚后再手动清理。
 
 ---
 
