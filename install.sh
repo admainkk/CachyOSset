@@ -48,6 +48,16 @@ ASSUME_YES=0
 ALLOW_NO_BACKUP=0
 FAILED_PHASES=()
 
+# 备份目标：nyxuri 插件写的目录 ∪ 本机 profile 覆盖的目录。
+# 名单必须覆盖「任何会被后面阶段写入的路径」——备份漏了谁，回滚就救不回谁。
+BACKUP_TARGETS=(
+    .config/niri .config/noctalia .config/kitty .config/fish
+    .config/starship.toml .config/fastfetch .config/nyxuri
+    .config/xdg-desktop-portal .config/fcitx5
+    .config/systemd/user .local/bin
+)
+BACKUP_OK=0            # 1 = 备份已完成（或用户显式放弃备份）
+
 usage() {
     cat <<'EOF'
 CachyOSset — CachyOS / Arch 上从零部署 niri + Noctalia 桌面
@@ -211,6 +221,33 @@ confirm_plan() {
 phase_fail() { FAILED_PHASES+=("$1"); warn "阶段失败: $1"; }
 
 # ------------------------------------------------------------------------------
+# 2. 备份（必须早于任何写盘阶段）
+#
+# 关键时序：nyxuri 阶段自己就会写 ~/.config/{niri,kitty,fish,starship.toml,...}。
+# 若备份放在 nyxuri 之后，归档里存的就是「已被覆盖后的内容」——用户原件从此
+# 不可恢复，回滚等于没回滚。所以备份必须独立成一个**先于** nyxuri 的阶段。
+# ------------------------------------------------------------------------------
+phase_backup() {
+    log "阶段 2/7：备份现有配置"
+
+    if backup_paths "${BACKUP_TARGETS[@]}"; then
+        BACKUP_OK=1
+        return 0
+    fi
+
+    # 备份失败就不许往下写。这是“覆盖前一定先备份”承诺的唯一执行点。
+    if [ "$ALLOW_NO_BACKUP" = "1" ]; then
+        warn "备份失败，但因 --allow-no-backup 继续覆盖（回滚将不可用）"
+        BACKUP_OK=1
+        return 0
+    fi
+    warn "备份失败，已中止：后面的 nyxuri 与配置覆盖都不执行（你的文件未被修改）"
+    warn "如确定不要备份：重跑并加 --allow-no-backup"
+    phase_fail "备份失败（已中止，未修改配置）"
+    return 1
+}
+
+# ------------------------------------------------------------------------------
 # 1. 系统包
 # ------------------------------------------------------------------------------
 pkg_list() {   # 读取 packages/<name>.txt，忽略注释与空行
@@ -290,7 +327,7 @@ phase_packages() {
         ok "跳过装包（--skip-packages）"
         return 0
     fi
-    log "阶段 1/6：系统包"
+    log "阶段 1/7：系统包"
 
     install_repo_pkgs base.txt
 
@@ -335,7 +372,7 @@ phase_nyxuri() {
         ok "跳过 Nyxuri 部署（档位/参数要求）"
         return 0
     fi
-    log "阶段 2/6：Nyxuri 配置部署"
+    log "阶段 3/7：Nyxuri 配置部署"
     local launcher="$REPO_DIR/upstream/nyxuri/launcher.sh"
     [ -f "$launcher" ] || { phase_fail "nyxuri launcher 缺失"; return 1; }
 
@@ -373,24 +410,17 @@ phase_nyxuri() {
 }
 
 # ------------------------------------------------------------------------------
-# 3. 本机 profile 覆盖（这台机器的 niri / Noctalia / 脚本 / 服务）
+# 4. 本机 profile 覆盖（这台机器的 niri / Noctalia / 脚本 / 服务）
 # ------------------------------------------------------------------------------
 phase_profile() {
-    log "阶段 3/6：本机配置覆盖"
+    log "阶段 4/7：本机配置覆盖"
 
-    local targets=(".config/niri" ".config/noctalia" ".config/kitty" ".config/fish"
-                   ".config/starship.toml" ".config/systemd/user" ".local/bin")
-
-    # 备份失败就不许覆盖。这是“覆盖前一定先备份”承诺的唯一执行点。
-    if ! backup_paths "${targets[@]}"; then
-        if [ "$ALLOW_NO_BACKUP" = "1" ]; then
-            warn "备份失败，但因 --allow-no-backup 继续覆盖"
-        else
-            warn "备份失败，已中止配置覆盖（你的文件未被修改）"
-            warn "如确定不要备份：重跑并加 --allow-no-backup"
-            phase_fail "备份失败（已中止，未修改配置）"
-            return 1
-        fi
+    # 备份已在阶段 2 做过（且早于 nyxuri）。这里只做兜底断言，绝不重复备份：
+    # 此刻 ~/.config 已被 nyxuri 改过，再备份一次会把用户原件彻底顶掉。
+    if [ "$BACKUP_OK" != "1" ]; then
+        warn "备份未完成，拒绝覆盖配置"
+        phase_fail "配置覆盖（等待备份）"
+        return 1
     fi
 
     local src name failed=0
@@ -427,7 +457,7 @@ phase_profile() {
 # 4. 用户级服务（动态刷新率与电源档位联动）
 # ------------------------------------------------------------------------------
 phase_services() {
-    log "阶段 4/6：用户级服务"
+    log "阶段 5/7：用户级服务"
     if ! have systemctl; then
         warn "没有 systemctl，跳过"
         return 0
@@ -452,7 +482,7 @@ phase_power_tune() {
     if [ "$WITH_POWER_TUNE" != "1" ]; then
         return 0
     fi
-    log "阶段 5/6：CPU 省电限频服务（可选）"
+    log "阶段 6/7：CPU 省电限频服务（可选）"
     if [ ! -d /sys/devices/system/cpu/intel_pstate ]; then
         warn "本机没有 intel_pstate（非 Intel 或已改驱动），跳过 CPU 限频服务"
         return 0
@@ -478,7 +508,7 @@ phase_power_tune() {
 # 6. 校验
 # ------------------------------------------------------------------------------
 phase_verify() {
-    log "阶段 6/6：校验"
+    log "阶段 7/7：校验"
     if [ "$DRY_RUN" = "1" ]; then
         note "dry-run 跳过校验"
         return 0
@@ -529,10 +559,17 @@ main() {
     preflight
     confirm_plan
     phase_packages
-    phase_nyxuri
-    phase_profile
-    phase_services
-    phase_power_tune
+
+    # 备份先于一切写盘。备份失败就一个字节都不许写 —— 包括 nyxuri 阶段。
+    # 否则用户原件会被 nyxuri 覆盖，而备份里存的是覆盖后的内容，回滚救不回来。
+    if phase_backup; then
+        phase_nyxuri
+        phase_profile
+        phase_services
+        phase_power_tune
+    else
+        warn "跳过 Nyxuri / 配置 / 服务阶段（没有可用备份）"
+    fi
     phase_verify
     summary
 
