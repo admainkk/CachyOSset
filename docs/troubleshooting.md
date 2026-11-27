@@ -874,3 +874,55 @@ output "eDP-1" {
 ```
 
 但常开 VRR 会更费电，笔记本上一般不值。
+
+## 27. 装完重启没网 / 没蓝牙：服务 enable 被静默跳过
+
+### 症状
+
+`packages/base.txt` 里的 `networkmanager`、`bluez` 都装上了，但：
+
+```sh
+systemctl is-enabled NetworkManager.service   # disabled
+systemctl is-enabled bluetooth.service        # disabled
+```
+
+重启后没有网络、蓝牙图标不出现，而安装日志里**看不到任何报错**。
+
+### 原因
+
+安装器早先用「服务名去掉 `.service`」当包名去 `pacman -Qq` 查，
+查不到就 `continue` 静默跳过。但**服务名 ≠ 包名**，而且 `pacman -Qq` 区分大小写：
+
+| 服务 | 想当然的包名 | 真实包名 |
+| --- | --- | --- |
+| `bluetooth.service` | `bluetooth`（不存在） | `bluez` |
+| `NetworkManager.service` | `NetworkManager`（大小写不对） | `networkmanager` |
+
+于是这两个服务永远不会被 enable，且没有任何输出提示你漏了。
+
+### 现在的做法
+
+判断依据换成「**unit 文件是否存在**」，与包名彻底解耦：
+
+```bash
+for svc in power-profiles-daemon.service NetworkManager.service bluetooth.service; do
+    unit="/usr/lib/systemd/system/$svc"
+    [ -e "$unit" ] || continue          # 没装这个包，unit 根本不存在
+    ...
+done
+```
+
+日志里会带上真实包名（`pacman -Qqo` 反查），dry-run 也会打印 `systemctl enable --now ...`，
+不可能再出现「装了但没 enable 还没提示」。
+
+### 已经踩了怎么修
+
+```sh
+sudo systemctl enable --now NetworkManager.service bluetooth.service
+```
+
+或者直接重放一遍（幂等）：
+
+```sh
+./install.sh --skip-packages
+```
