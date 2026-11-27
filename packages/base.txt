@@ -1,6 +1,12 @@
 # ==============================================================================
 # 基础桌面栈 —— 任何档位都会装
 # 全部来自官方仓库 / CachyOS 仓库，不含 GPU 驱动与 AUR 包。
+#
+# 收录原则：只放「没有它桌面就是坏的」的包。
+#   * 剪贴板：Mod+V 走 `noctalia msg panel-toggle clipboard`（Noctalia 自带面板），
+#     不需要 cliphist —— 本机也确认没装。
+#   * 亮度：niri-brightness.sh 先调 `noctalia msg brightness-*`，
+#     brightnessctl / ddcutil 只是外接屏兜底，放进 optional-display.txt。
 # ==============================================================================
 
 # --- 基础与构建 ---
@@ -19,6 +25,8 @@ xdg-desktop-portal-gnome
 polkit
 
 # --- 桌面外壳（Noctalia）---
+# gtk-layer-shell 是 Nyxuri 的 noctalia manifest 声明的包；
+# 缺了它 `nyxuri on noctalia` 会去调 sudo 装（非交互时会失败），所以放基础里。
 noctalia
 gtk-layer-shell
 gtk3
@@ -37,7 +45,6 @@ fzf
 tmux
 jq
 wl-clipboard
-cliphist
 
 # --- 字体 ---
 ttf-jetbrains-mono
@@ -57,13 +64,9 @@ power-profiles-daemon
 ananicy-cpp
 cachyos-ananicy-rules
 
-# --- 亮度与显示 ---
-brightnessctl
-ddcutil
-
-# --- 文件管理器与截图/图像 ---
+# --- 文件管理器与图像 ---
 nautilus
 ffmpeg
 
-# --- AUR 助手（CachyOS 仓库自带）---
-paru
+# 注：AUR 助手（paru）不在这里 —— 纯 Arch 上 paru 不在官方仓库，
+# 放进来会让阶段 1 直接失败。install.sh 会在真正需要 AUR 包时自动尝试安装。

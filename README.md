@@ -44,6 +44,10 @@
 - 普通用户 + 可用的 `sudo`
 - 网络可用（装包需要）
 
+> **发行版差异**：包清单以 **CachyOS 仓库**为准（`noctalia`、`ananicy-cpp`、`cachyos-ananicy-rules`
+> 等只在那里有）。纯 Arch 能跑，但需自己启用 AUR 与 archlinuxcn 源，并准备 `paru`/`yay`。
+> 脚本会在装 AUR 包前自动尝试补齐 `paru`，失败只告警不中断。
+
 ### 四步
 
 ```bash
@@ -87,6 +91,7 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 | `--with-fcitx5` | 输入法栈（fcitx5 + rime 雾凇 + 中文附加组件） |
 | `--with-wallpapers` | 壁纸插件（含视频壁纸 mpvpaper） |
 | `--with-dev` | 开发工具（neovim/nodejs/docker/ripgrep/fd…） |
+| `--with-display` | 外接屏亮度（ddcutil + brightnessctl 兜底） |
 | `--with-db` | 本地 MySQL 9.x + 客户端 |
 | `--with-gpu-nvidia` | NVIDIA 驱动栈（**先读 `docs/optional.md` 的警告**） |
 | `--with-power-tune` | CPU 省电限频服务（system 级，需 sudo） |
@@ -108,7 +113,7 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 
 | 阶段 | 内容 |
 | --- | --- |
-| 1 系统包 | `packages/*.txt` → `pacman -S --needed`；缺的 AUR 包走 paru/yay/shelly |
+| 1 系统包 | `packages/*.txt` → `pacman -S --needed`；缺的 AUR 包走 paru/yay/shelly（没有助手时自动尝试装 paru，纯 Arch 上会提示手装） |
 | 2 Nyxuri | 把 `upstream/` 的 launcher 链到 `~/.local/bin/nyxuri`，然后逐个 `nyxuri on <插件>` |
 | 3 配置覆盖 | 备份 → 把 `profile/` 渲染（`/home/user` → 真实 `$HOME`）后落盘 |
 | 4 用户服务 | `niri-power-mode.service`：电源档位 ↔ 刷新率联动 |
@@ -148,6 +153,7 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 | 输入法（fcitx5 + rime 雾凇） | `--with-fcitx5` | 中文输入 | 低 |
 | 壁纸（含视频壁纸） | `--with-wallpapers` | 想让桌面好看点 | 低（体积大） |
 | 开发工具 | `--with-dev` | 写代码 | 低 |
+| 外接屏亮度 | `--with-display` | 接外接显示器、想用键盘调亮度 | 低 |
 | 本地 MySQL | `--with-db` | 本地开发要库 | 中（有已知打包缺陷） |
 | NVIDIA 驱动栈 | `--with-gpu-nvidia` | 内屏接独显的机器 | **高**（内核/驱动版本必须对齐） |
 | CPU 省电限频 | `--with-power-tune` | 想更省电 | 中（system 级服务） |
@@ -167,6 +173,9 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 
 备份位置：`~/.local/state/cachyosset/backups/<时间戳>/home.tar.gz`（含 `paths.txt` 清单）。
 `install.sh` 每次覆盖前都会打一份，**全新安装时不打**（没有东西可备份）。
+
+**自动轮转**：只保留最近 10 份（`rollback.sh` 产生的 `*-pre-rollback` 也算），
+可用 `CACHYOSSET_KEEP_BACKUPS=<n>` 调整。
 
 ---
 
@@ -197,6 +206,7 @@ CachyOSset/
 │   ├── nyxuri-deps.txt
 │   ├── optional-fcitx5.txt · optional-fcitx5-aur.txt
 │   ├── optional-wallpapers.txt · optional-dev.txt · optional-db.txt
+│   ├── optional-display.txt
 │   └── optional-gpu-nvidia.txt
 ├── profile/                   # 本机配置快照（/home/user 占位符）
 │   ├── config/{niri,noctalia,kitty,fish,starship.toml,systemd/user}

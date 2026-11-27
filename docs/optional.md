@@ -194,6 +194,34 @@ journalctl -t ppd-power-saver-tune -n 20
 
 ---
 
+## 6.5 外接显示器亮度
+
+```bash
+./install.sh --with-display
+```
+
+装 `ddcutil`（+ `brightnessctl` 兜底）。
+
+**内屏不需要这两个包**：笔记本内屏亮度走 Noctalia 背光（`nvidia_0`），
+`niri-brightness.sh` 先调 `noctalia msg brightness-*`，是内屏就到此为止。
+`ddcutil` 只在当前输出**不是** `eDP-*`/`LVDS-*`/`DSI-*` 时才尝试，用来调外接屏。
+
+已知限制：
+
+- 笔记本内屏**不支持 DDC/CI**，别指望 `ddcutil` 能调内屏
+- Noctalia 的 `[brightness] enable_ddcutil` 保持 `false`
+  （启动时扫 I2C 会在 NVIDIA 上卡住，上电扫盘也会变慢）
+- 部分外接屏需要在显示器 OSD 里手动打开 DDC/CI
+
+验证：
+
+```sh
+~/.config/niri/scripts/niri-brightness.sh down && echo ok
+ddcutil detect          # 只应列出外接屏
+```
+
+---
+
 ## 7. 已内置、不需要开关的
 
 | 功能 | 怎么用 | 说明 |

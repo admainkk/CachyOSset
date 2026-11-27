@@ -434,3 +434,208 @@ sudo systemctl disable --now ppd-power-saver-tune.service
 sudo rm -f /etc/systemd/system/ppd-power-saver-tune.service /usr/local/bin/ppd-power-saver-tune.sh
 sudo systemctl daemon-reload
 ```
+
+---
+
+## 14. `--dry-run` 之后 HOME 里多出空目录
+
+### 现象
+
+```sh
+./install.sh --dry-run
+find ~ -newer /tmp/marker -type d
+# .config/niri  .config/noctalia  .local/state/cachyosset/backups/...
+```
+
+明明只是干跑，却建出了目录（0 个文件）。
+
+### 原因
+
+`scripts/lib.sh` 里有两处 `mkdir -p` 写在了 `run()` 保护之外：
+
+```bash
+deploy_dir() {  mkdir -p "$dest" ... }      # 每个 profile 目录都会建
+backup_paths() { mkdir -p "$NEW_BACKUP_DIR" ... }   # 备份目录也建
+```
+
+`run()` 只在 `DRY_RUN=1` 时打印，`mkdir` 没走它就直接执行了。
+
+### 解决
+
+两处都改成先判 dry-run / 走 `run()`：
+
+```bash
+deploy_dir() {  run mkdir -p "$dest" 2>/dev/null || true ; ... }
+backup_paths() { if [ "$DRY_RUN" = 1 ]; then printf ...; return 0; fi; mkdir -p ... }
+```
+
+已修复。验证：
+
+```sh
+rm -rf /tmp/d1 && mkdir -p /tmp/d1
+HOME=/tmp/d1 ./install.sh --dry-run --yes
+find /tmp/d1 -mindepth 1        # 应为空
+```
+
+---
+
+## 15. 部署日志里 `niri-power-mode.service` 出现两次
+
+### 原因
+
+`phase_profile` 里的循环 `for src in profile/config/*` 已经把
+`profile/config/systemd/` 整个部署到 `~/.config/systemd`，
+后面又显式写了一句 `deploy_dir .../config/systemd/user`，重复了一遍。
+
+### 解决
+
+删掉显式那句，靠循环覆盖。已修复。
+
+（行为上无害，但日志里同一文件 render 两次，容易让人以为配置被覆盖了两轮。）
+
+---
+
+## 16. 备份越堆越多
+
+### 现象
+
+每跑一次 `install.sh` 多一份 ~96K 的 tar.gz，`rollback.sh` 还会再追加
+`<时间戳>-pre-rollback`。用久了 `~/.local/state/cachyosset/backups/` 能堆几十份。
+
+### 解决
+
+`scripts/lib.sh` 加了 `prune_backups()`，只保留最近 **10** 份
+（含 `*-pre-rollback`），`install.sh` 备份成功后与 `rollback.sh` 另存后都会调用。
+
+调整保留数量：
+
+```sh
+CACHYOSSET_KEEP_BACKUPS=5 ./install.sh --skip-packages
+```
+
+验证：
+
+```sh
+ls -1 ~/.local/state/cachyosset/backups | wc -l
+```
+
+---
+
+## 17. `--profile` 后面忘了给值，报错看不懂
+
+### 现象
+
+```sh
+$ ./install.sh --profile --yes
+[✗] 未知档位: --yes（可选 base / desktop / full）
+```
+
+明明漏的是 `--profile` 的值，报错却说 `--yes` 是档位。
+
+### 原因
+
+```bash
+PROFILE="${2:-}"; shift 2 || die "需要参数"
+```
+
+`shift 2` 在有第二个参数时不会失败，于是 `--yes` 被当成档位值。
+
+### 解决
+
+先判空、再判是否以 `-` 开头，最后才 `shift`：
+
+```bash
+[ "$#" -ge 2 ] || die "--profile 需要一个值（base / desktop / full）"
+case "${2:-}" in ''|-*) die "..." ;; esac
+PROFILE="$2"; shift 2
+```
+
+已修复，退出码为 1。
+
+---
+
+## 18. 纯 Arch 上阶段 1 装包失败
+
+### 现象
+
+在非 CachyOS 的 Arch 上，`pacman -S paru` 报 `target not found`。
+
+### 原因
+
+`paru` 在 CachyOS 官方仓库里有，但**纯 Arch 的官方仓库没有**（属 AUR）。
+早期版本把 `paru` 直接写进了 `packages/base.txt`，于是纯 Arch 阶段 1 直接失败。
+
+### 解决
+
+- 把 `paru` 移出 `base.txt`；
+- `install.sh` 新增 `ensure_aur_helper()`：只有在真的要装 AUR 包、
+  且系统里没有 paru/yay/shelly 时，才尝试 `pacman -S paru`；
+  装不上就**告警并跳过 AUR 部分**，不影响其余部署。
+
+### 备注
+
+纯 Arch 用户请自行准备 AUR 助手（或启用 archlinuxcn 源），
+并且 `noctalia` / `ananicy-cpp` / `cachyos-ananicy-rules` 这些包在纯 Arch 上
+需要从 AUR 或 CachyOS 仓库获取。**本仓库的包清单以 CachyOS 为基准。**
+
+---
+
+## 19. 剪贴板和亮度键「看起来缺包」
+
+### 现象
+
+参考机器上 `cliphist`、`brightnessctl`、`ddcutil` 都没装，
+容易误判成「剪贴板面板 / 亮度键是坏的」。
+
+### 真相
+
+两条链路都不经过这些包：
+
+| 功能 | 实际路径 |
+| --- | --- |
+| `Mod+V` 剪贴板 | `shell-action.sh clipboard` → `noctalia msg panel-toggle clipboard`（Noctalia 自带面板，只要 `wl-clipboard`） |
+| 亮度键 | `niri-brightness.sh` → `noctalia msg brightness-up/down`（内屏背光 `nvidia_0`，由 Noctalia 管） |
+
+`ddcutil` / `brightnessctl` 只出现在**兜底分支**：
+
+- `ddcutil`：当前输出不是 `eDP-*`/`LVDS-*`/`DSI-*` 时，尝试调外接屏
+- `brightnessctl`：只有上游 Nyxuri 的 `niri-brightness.sh` 用，本机版本没用
+
+### 结论
+
+- `cliphist`、`brightnessctl` 已从 `base.txt` **移除**（多余依赖）
+- `ddcutil` + `brightnessctl` 移到 `packages/optional-display.txt`，
+  用 `--with-display` 才装（接外接屏才需要）
+
+### 验证
+
+```sh
+~/.config/niri/scripts/niri-brightness.sh down && echo ok
+cat /sys/class/backlight/nvidia_0/brightness
+```
+
+---
+
+## 20. `deploy_dir` 会不会把 `.pyc` 写坏
+
+### 原因
+
+`render_copy` 用 `sed` 做占位符替换。如果 `profile/` 里混进二进制
+（`__pycache__/*.pyc`），`sed` 会把文件写坏。
+
+### 解决
+
+`deploy_dir` 的 `find` 已加过滤：
+
+```bash
+find "$src" \( -type f -o -type l \) \
+     ! -path '*__pycache__*' ! -name '*.pyc' -print0
+```
+
+### 验证
+
+```sh
+mkdir -p /tmp/s/__pycache__ && printf x > /tmp/s/__pycache__/a.pyc && printf 'a=1\n' > /tmp/s/ok.py
+bash -c '. scripts/lib.sh; REPO_DIR=$PWD; deploy_dir /tmp/s /tmp/d'
+find /tmp/d -type f      # 只应出现 ok.py
+```

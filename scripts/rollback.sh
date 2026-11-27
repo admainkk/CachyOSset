@@ -61,6 +61,8 @@ if [ "${#paths[@]}" -gt 0 ]; then
     tar -czf "$safety/home.tar.gz" -C "$HOME" "${paths[@]}" 2>/dev/null \
         && ok "当前状态已另存: $safety" || warn "另存当前状态失败"
 fi
+# 回滚也会产生备份，同样参与轮转，否则反复回滚会堆
+prune_backups
 
 tar -xzf "$BK/home.tar.gz" -C "$HOME" || die "解包失败"
 ok "已还原 $target"

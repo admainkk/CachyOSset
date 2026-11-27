@@ -23,6 +23,7 @@ NYXURI_OVERRIDE=""     # 命令行显式指定的 --no-nyxuri，优先级高于�
 WITH_FCITX5=0
 WITH_WALLPAPERS=0
 WITH_DEV=0
+WITH_DISPLAY=0
 WITH_DB=0
 WITH_GPU_NVIDIA=0
 WITH_POWER_TUNE=0
@@ -46,6 +47,7 @@ CachyOSset — CachyOS / Arch 上从零部署 niri + Noctalia 桌面
   --with-fcitx5        输入法栈（fcitx5 + rime + 中文附加组件）
   --with-wallpapers    壁纸插件（含视频壁纸 mpvpaper）
   --with-dev           开发工具（neovim/nodejs/docker/ripgrep/fd ...）
+  --with-display       外接显示器亮度（ddcutil）+ brightnessctl 兜底
   --with-db            本地数据库（mysql + 客户端）
   --with-gpu-nvidia    NVIDIA 驱动栈（仅独显机器；先看 docs/optional.md）
   --with-power-tune    CPU 省电限频服务（systemd system 级，需要 sudo）
@@ -68,11 +70,16 @@ EOF
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --profile)
-            PROFILE="${2:-}"; shift 2 || die "--profile 需要参数"
+            [ "$#" -ge 2 ] || die "--profile 需要一个值（base / desktop / full）"
+            case "${2:-}" in
+                ''|-*) die "--profile 需要一个值（base / desktop / full），拿到的是 '${2:-}'" ;;
+            esac
+            PROFILE="$2"; shift 2
             ;;
         --with-fcitx5)     WITH_FCITX5=1; shift ;;
         --with-wallpapers) WITH_WALLPAPERS=1; shift ;;
         --with-dev)        WITH_DEV=1; shift ;;
+        --with-display)    WITH_DISPLAY=1; shift ;;
         --with-db)         WITH_DB=1; shift ;;
         --with-gpu-nvidia) WITH_GPU_NVIDIA=1; shift ;;
         --with-power-tune) WITH_POWER_TUNE=1; shift ;;
@@ -174,9 +181,27 @@ aur_helper() {
     return 1
 }
 
+# 没有 AUR 助手时尝试装 paru。CachyOS 官方仓库自带；纯 Arch 没有，只能提示。
+ensure_aur_helper() {
+    aur_helper >/dev/null && return 0
+    if pacman -Si paru >/dev/null 2>&1; then
+        log "安装 AUR 助手 paru（来自当前仓库）"
+        if [ "${DRY_RUN:-0}" = "1" ]; then
+            printf '   %s[dry-run]%s sudo pacman -S --needed --noconfirm paru\n' "$C_DIM" "$C_OFF"
+            return 0
+        fi
+        sudo pacman -S --needed --noconfirm paru >/dev/null 2>&1 || true
+    fi
+    aur_helper >/dev/null
+}
+
 install_aur_pkgs() {
     local helper miss=() p
-    helper="$(aur_helper)" || { note "未找到 AUR 助手（paru/yay/shelly），跳过 $1"; return 0; }
+    if ! ensure_aur_helper; then
+        warn "未找到 AUR 助手（paru/yay/shelly），纯 Arch 需先手装 paru 或 yay。跳过 $1"
+        return 0
+    fi
+    helper="$(aur_helper)"
     while IFS= read -r p; do
         [ -n "$p" ] || continue
         pacman -Qq "$p" >/dev/null 2>&1 || miss+=("$p")
@@ -199,6 +224,7 @@ phase_packages() {
     [ "$WITH_FCITX5" = "1" ] && { install_repo_pkgs optional-fcitx5.txt; install_aur_pkgs optional-fcitx5-aur.txt; }
     [ "$WITH_WALLPAPERS" = "1" ] && install_repo_pkgs optional-wallpapers.txt
     [ "$WITH_DEV" = "1" ] && install_repo_pkgs optional-dev.txt
+    [ "$WITH_DISPLAY" = "1" ] && install_repo_pkgs optional-display.txt
     [ "$WITH_DB" = "1" ] && install_repo_pkgs optional-db.txt
     [ "$WITH_GPU_NVIDIA" = "1" ] && install_repo_pkgs optional-gpu-nvidia.txt
 
@@ -282,8 +308,8 @@ phase_profile() {
     done
 
     # 用户级脚本 / systemd 单元
+    # systemd/user 已经由上面 profile/config/* 的循环覆盖，这里不再重复部署。
     deploy_dir "$REPO_DIR/profile/local/bin" "$HOME/.local/bin"
-    deploy_dir "$REPO_DIR/profile/config/systemd/user" "$HOME/.config/systemd/user"
 
     if [ "$DRY_RUN" != "1" ]; then
         # 可执行位（仓库里的权限位在 clone 后可能丢）

@@ -58,7 +58,8 @@ render_copy() {
 # 已存在的顶层符号链接保持不动。
 deploy_dir() {
     local src="$1" dest="$2" link_target rel f
-    mkdir -p "$dest" 2>/dev/null || true
+    # 注意：mkdir 必须走 run()，否则 --dry-run 会真的建出空目录（README 承诺只读）。
+    run mkdir -p "$dest" 2>/dev/null || true
     while IFS= read -r -d '' f; do
         rel="${f#"$src"/}"
         if [ -L "$f" ]; then
@@ -71,10 +72,32 @@ deploy_dir() {
         else
             render_copy "$f" "$dest/$rel"
         fi
-    done < <(find "$src" \( -type f -o -type l \) -print0 | sort -z)
+    # 只取普通文本文件；__pycache__/*.pyc 等二进制若混进来，render_copy 的 sed 会写坏它们。
+    done < <(find "$src" \( -type f -o -type l \) \
+                 ! -path '*__pycache__*' ! -name '*.pyc' -print0 | sort -z)
 }
 
 # ---- 备份 --------------------------------------------------------------------
+# 只保留最近 N 份（默认 10），防止长期使用堆积。
+# 可用 CACHYOSSET_KEEP_BACKUPS 覆盖。
+KEEP_BACKUPS="${CACHYOSSET_KEEP_BACKUPS:-10}"
+
+prune_backups() {
+    local keep="${KEEP_BACKUPS:-10}" dirs=() d i=0
+    [ -d "$BACKUP_ROOT" ] || return 0
+    [ "${DRY_RUN:-0}" = "1" ] && return 0
+    while IFS= read -r d; do dirs+=("$d"); done < <(
+        find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -r
+    )
+    for d in "${dirs[@]:-}"; do
+        [ -n "$d" ] || continue
+        i=$((i + 1))
+        [ "$i" -le "$keep" ] && continue
+        rm -rf "${BACKUP_ROOT:?}/$d"
+        note "清理旧备份: $d"
+    done
+}
+
 # 用法: backup_paths ".config/niri" ".config/noctalia" ...
 # 结果路径写入全局 NEW_BACKUP_DIR
 backup_paths() {
@@ -89,16 +112,18 @@ backup_paths() {
         note "没有需要备份的现有配置（全新安装）"
         return 0
     fi
-    mkdir -p "$NEW_BACKUP_DIR" "$STATE_DIR"
+    # 先判 dry-run 再建目录：否则 --dry-run 也会留下 backups/<时间戳>/
     if [ "${DRY_RUN:-0}" = "1" ]; then
         printf '   %s[dry-run]%s tar -czf %s -C $HOME %s\n' "$C_DIM" "$C_OFF" \
             "${NEW_BACKUP_DIR#$HOME/}/home.tar.gz" "${existing[*]}"
         return 0
     fi
+    mkdir -p "$NEW_BACKUP_DIR" "$STATE_DIR"
     if tar -czf "$NEW_BACKUP_DIR/home.tar.gz" -C "$HOME" "${existing[@]}" 2>/dev/null; then
         printf '%s\n' "${existing[@]}" > "$NEW_BACKUP_DIR/paths.txt"
         printf '%s\n' "$NEW_BACKUP_DIR" > "$STATE_DIR/last-backup"
         ok "已备份 ${#existing[@]} 个路径 -> $NEW_BACKUP_DIR"
+        prune_backups
     else
         warn "备份失败，继续（如需安全请先手动备份）"
         rmdir "$NEW_BACKUP_DIR" 2>/dev/null || true

@@ -49,8 +49,13 @@ else
 fi
 
 log "4. 占位符渲染"
-if grep -rl '/home/user' "$HOME/.config/niri" "$HOME/.config/noctalia" 2>/dev/null | head -1 | grep -q .; then
-    soft "仍有 /home/user 占位符未渲染：$(grep -rl '/home/user' "$HOME/.config/niri" "$HOME/.config/noctalia" 2>/dev/null | head -3 | tr '\n' ' ')"
+# 只检查配置类文件。README.md 等文档里出现 /home/user 是在解释占位符机制本身，
+# 属于预期内容，不该当成未渲染。
+leftover="$(grep -rl '/home/user' "$HOME/.config/niri" "$HOME/.config/noctalia" \
+    "$HOME/.config/kitty" "$HOME/.config/fish" 2>/dev/null \
+    | grep -E '\.(kdl|toml|conf|sh|css|fish|lua|py)$' | head -3 | tr '\n' ' ')"
+if [ -n "$leftover" ]; then
+    soft "仍有 /home/user 占位符未渲染：$leftover"
 else
     pass "家目录路径已全部渲染为 $HOME"
 fi
