@@ -96,10 +96,30 @@ paths=()
 if [ -f "$BK/paths.txt" ]; then
     while IFS= read -r rel; do [ -n "$rel" ] && paths+=("$rel"); done < "$BK/paths.txt"
 fi
+
+# 备份时的路径现在可能已经不在了（用户自己删了）。tar 遇到不存在的成员会退 2，
+# 旧版就直接中止、且不告诉用户是哪个路径 —— 无法定位。这里先过滤并告知。
+if [ "${#paths[@]}" -gt 0 ]; then
+    live=(); gone=()
+    for rel in "${paths[@]}"; do
+        case "$rel" in
+            /*) p="$rel" ;;
+            *)  p="$HOME/$rel" ;;
+        esac
+        if [ -e "$p" ] || [ -L "$p" ]; then live+=("$rel"); else gone+=("$rel"); fi
+    done
+    if [ "${#gone[@]}" -gt 0 ]; then
+        warn "以下路径当前已不存在，不会计入安全备份："
+        printf '   %s\n' "${gone[@]}"
+    fi
+    paths=()
+    [ "${#live[@]}" -gt 0 ] && paths=("${live[@]}")
+fi
+
 if [ "${#paths[@]}" -gt 0 ]; then
     mkdir -p "$safety" || die "无法创建安全备份目录: $safety"
     ( umask 077 && tar -P -czf "$safety/home.tar.gz" -C "$HOME" "${paths[@]}" 2>/dev/null ) \
-        || { rm -rf "$safety"; die "当前状态另存失败，已中止（不覆盖）"; }
+        || { rm -rf "$safety"; die "当前状态另存失败（路径: ${paths[*]}），已中止（不覆盖）"; }
     cp -f "$BK/paths.txt" "$safety/paths.txt" 2>/dev/null || true
     tar -tzf "$safety/home.tar.gz" >/dev/null 2>&1 \
         || { rm -rf "$safety"; die "安全备份自检失败，已中止（不覆盖）"; }
@@ -110,4 +130,36 @@ prune_backups
 
 tar -P -xzf "$BK/home.tar.gz" -C "$HOME" || die "解包失败（备份可能已损坏）"
 ok "已还原 $target"
+
+# 回滚只覆盖、不删除：部署产物（备份里本来没有的文件）会留下来。
+# 不自动删（可能误删用户后来自己加的），但必须让用户看见。
+# 判据：把归档的成员列表与当前磁盘对照，当前有、归档里没有的 = 残留。
+arch_list="$(mktemp)"; cur_list="$(mktemp)"
+tar -tzf "$BK/home.tar.gz" 2>/dev/null \
+    | sed 's|^\./||; s|/$||' | grep -v '^$' | sort -u > "$arch_list" || true
+
+for rel in "${paths[@]}"; do
+    case "$rel" in
+        /*) p="$rel" ;;
+        *)  p="$HOME/$rel" ;;
+    esac
+    [ -e "$p" ] || [ -L "$p" ] || continue
+    if [ -d "$p" ]; then
+        find "$p" -mindepth 1 2>/dev/null | sed "s|^$HOME/||"
+    else
+        printf '%s\n' "${p#"$HOME"/}"
+    fi
+done | sort -u > "$cur_list" || true
+
+leftover="$(comm -13 "$arch_list" "$cur_list" 2>/dev/null | head -20)"
+n_left="$(comm -13 "$arch_list" "$cur_list" 2>/dev/null | wc -l)"
+rm -f "$arch_list" "$cur_list"
+
+if [ "${n_left:-0}" -gt 0 ]; then
+    warn "回滚只还原、不删除：另有 $n_left 个文件是部署带进来、备份里没有的，仍留在磁盘上"
+    printf '%s\n' "$leftover" | sed 's|^|   ~/|'
+    [ "$n_left" -gt 20 ] && note "（只列出前 20 个）"
+    note "确认不需要的可以手工删；不确定就先留着，它们不影响已还原的配置"
+fi
+
 note "重新加载: niri msg action load-config-file ; systemctl --user daemon-reload"

@@ -420,6 +420,35 @@ t_symlink_backup_deref() {
     fi
 }
 
+
+# ---- 19. 回滚：提示残留 + 容忍已删除路径（P1 / P2-4） ----------------------
+t_rollback_leftover() {
+    new_sandbox
+    mkdir -p "$SBHOME/.config/niri" "$SBHOME/.config/kitty"
+    echo ORIG > "$SBHOME/.config/niri/rules.kdl"
+    echo K > "$SBHOME/.config/kitty/kitty.conf"
+    HOME="$SBHOME" PATH="$SBBIN:$PATH" "$REPO_DIR/install.sh" \
+        --skip-packages --no-nyxuri --yes >"$SB/out.log" 2>&1
+
+    # 用户自己删掉备份里列过的目录：回滚必须容忍，并说明是哪个
+    rm -rf "$SBHOME/.config/kitty"
+    HOME="$SBHOME" PATH="$SBBIN:$PATH" "$REPO_DIR/scripts/rollback.sh" latest --yes \
+        >"$SB/roll.log" 2>&1
+    local rc=$?
+    local miss=()
+    [ "$rc" -eq 0 ] || miss+=("已删除路径导致回滚失败 rc=$rc")
+    grep -q '当前已不存在' "$SB/roll.log" || miss+=("没告知已删除的路径")
+    grep -q '\.config/kitty' "$SB/roll.log" || miss+=("没点名 .config/kitty")
+    grep -q '只还原、不删除' "$SB/roll.log" || miss+=("没提示残留文件")
+    [ "$(head -1 "$SBHOME/.config/niri/rules.kdl")" = "ORIG" ] || miss+=("原件未还原")
+
+    if [ "${#miss[@]}" -eq 0 ]; then
+        pass_t "回滚：容忍已删除路径、点名它、并提示残留文件"
+    else
+        fail_t rollback_leftover "${miss[*]}"
+    fi
+}
+
 printf 'CachyOSset 自检 —— %s\n\n' "$REPO_DIR"
 t_syntax
 t_args
@@ -439,6 +468,7 @@ t_backup_before_nyxuri
 t_backup_optional_targets
 t_backup_optional_skipped
 t_symlink_backup_deref
+t_rollback_leftover
 
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then
