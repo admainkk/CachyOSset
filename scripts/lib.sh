@@ -32,6 +32,8 @@ note() { printf '%s   %s%s\n' "$C_DIM" "$*" "$C_OFF"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # 部署期错误计数：任何写入失败都累加，最后由调用方决定退出码
+# 写盘失败计数。install.sh 的 phase_profile 会在阶段结束时读它做交叉校验，
+# 避免只依赖局部 failed 变量而漏掉某些失败路径。
 DEPLOY_ERRORS=0
 deploy_error() { DEPLOY_ERRORS=$((DEPLOY_ERRORS + 1)); warn "$*"; }
 
@@ -63,7 +65,7 @@ _render_escape() {
 }
 
 # 渲染单个文件到 dest。
-# 返回值：0 成功；非 0 失败（调用方必须计入 DEPLOY_ERRORS）。
+# 返回值：0 成功；非 0 失败（deploy_error 已累加 DEPLOY_ERRORS，调用方也要计数）。
 render_copy() {
     local src="$1" dest="$2" home_esc tmp real_dest dir
 

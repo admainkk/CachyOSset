@@ -70,11 +70,10 @@ if [ "$target" = "latest" ]; then
     [ -n "$target" ] || die "没有可用的备份（可能全部损坏）"
 fi
 
-# 允许三种写法：备份目录名 / 相对备份根的路径 / 绝对路径
+# 允许两种写法：绝对路径（直接用）/ 备份目录名或相对路径（拼到备份根下）
 case "$target" in
     /*) BK="$target" ;;
-    */*) BK="$BACKUP_ROOT/$target" ;;
-    *) BK="$BACKUP_ROOT/$target" ;;
+    *)  BK="$BACKUP_ROOT/$target" ;;
 esac
 backup_is_valid "$BK" || die "备份不存在或已损坏: $BK"
 

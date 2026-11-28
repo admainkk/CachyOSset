@@ -7,14 +7,15 @@
 
 | 任务 ID | 持有者 | 文件 | 起始时间 | 说明 |
 | --- | --- | --- | --- | --- |
-| T7-low-risk | main | `install.sh`, `scripts/verify.sh`, `scripts/rollback.sh`, `scripts/lib.sh` | 2026-11-28 | 低危清理 |
+| T8-niri-validate | main | `install.sh`, `scripts/lib.sh` | 2026-11-28 | 落盘前 niri validate（F-4，带降级） |
 
 ## 已完成
 
 | 任务 ID | 完成时间 | commit | 文件 | 摘要 |
 | --- | --- | --- | --- | --- |
 | T0-git-consolidate | 2026-11-28 | — | — | main 已含「备份前移」；`43655ab`/`f532802` 由 T1 在 main 上重做，不直接 cherry-pick（改同一段会冲突） |
-| T6-p2-cleanups | 2026-11-28 | （本任务 commit） | `install.sh` `scripts/rollback.sh` | HOME 归一化 / 服务 enable 独立阶段 / fcitx5 主题进备份 / 阶段编号统一 |
+| T7-low-risk | 2026-11-28 | （本任务 commit） | `install.sh` `scripts/verify.sh` `scripts/rollback.sh` `scripts/lib.sh` | DEPLOY_ERRORS 交叉校验 / verify 注释 / 死分支 / 硬编码分辨率 / dry-run 空命令名 |
+| T6-p2-cleanups | 2026-11-28 | 3afda1a | `install.sh` `scripts/rollback.sh` | HOME 归一化 / 服务 enable 独立阶段 / fcitx5 主题进备份 / 阶段编号统一 |
 | T5-pkglist-crlf | 2026-11-28 | 0891fc2 | `install.sh` `scripts/selftest.sh` | 包清单清 CRLF/行尾空格 |
 | T4-skip-packages | 2026-11-28 | deea3c3 | `install.sh` `README.md` `scripts/selftest.sh` | --skip-packages 不再跑 nyxuri on |
 | T3-rollback-leftover | 2026-11-28 | 776b05a | `scripts/rollback.sh` `scripts/selftest.sh` | P1 残留提示 + P2-4 容忍已删除路径 |
@@ -25,7 +26,6 @@
 
 | 任务 ID | 等待的文件 | 备注 |
 | --- | --- | --- |
-| T8-niri-validate | `install.sh`, `scripts/lib.sh` | 等 T7 放锁 |
 | T9-docs | `README.md`, `docs/*.md` | 等 T1~T8 放锁 |
 
 ## 历史说明

@@ -243,7 +243,9 @@ confirm_plan() {
     [ "$WITH_POWER_TUNE" = "1" ] && comps+=("CPU 限频服务")
     [ "${#comps[@]}" -gt 0 ] && note "可选组件: ${comps[*]}"
     [ "$SKIP_PACKAGES" = "1" ] && note "不装包（--skip-packages）"
-    note "会覆盖: ~/.config/{niri,noctalia,kitty,fish,starship.toml,systemd/user} 与 ~/.local/bin"
+    note "会覆盖: ${BACKUP_TARGETS[*]}"
+    [ "$WITH_FCITX5" = "1" ] && note "  + 输入法: ${BACKUP_TARGETS_FCITX5[*]}"
+    [ "$WITH_WALLPAPERS" = "1" ] && note "  + 壁纸: $(wallpaper_target)"
     note "覆盖前会先备份到 ${BACKUP_ROOT}（备份失败则中止）"
     printf '\n'
     if ! confirm "确认继续？"; then
@@ -363,6 +365,17 @@ install_aur_pkgs() {
         return 1
     fi
     helper="$(aur_helper)"
+    if [ -z "$helper" ]; then
+        # dry-run 下 ensure_aur_helper 只是「假装装好」，aur_helper 仍为空。
+        # 直接打印会得到命令名为空的畸形输出，这里明确说明。
+        if [ "$DRY_RUN" = "1" ]; then
+            note "[dry-run] $1: 将会用 AUR 助手安装 ${miss[*]}（助手尚未安装，实际会先装 paru）"
+            return 0
+        fi
+        warn "$1: AUR 助手不可用（${miss[*]} 未装）"
+        phase_fail "AUR 助手不可用（$1）"
+        return 1
+    fi
     log "$1: 用 $helper 安装 ${miss[*]}"
     # 装包失败不能只 warn：否则「所有阶段通过」与实际情况不符（文件头写的「不静默失败」）
     run "$helper" -S --needed --noconfirm "${miss[@]}" || {
@@ -518,8 +531,14 @@ phase_profile() {
         chmod +x "$HOME/.local/bin/niri-power-mode.sh" 2>/dev/null || true
     fi
 
+    # 交叉校验：局部 failed 只统计 deploy_dir/render_copy 的返回码，
+    # DEPLOY_ERRORS 覆盖底层所有写盘失败（含 chmod/tar 之类）。
+    # 两者取大，避免「某条失败路径没被计数」导致假成功。
+    if [ "${DEPLOY_ERRORS:-0}" -gt "$failed" ]; then
+        failed="$DEPLOY_ERRORS"
+    fi
     if [ "$failed" -gt 0 ]; then
-        phase_fail "配置覆盖：$failed 个路径写入失败（见上面 [!] 行）"
+        phase_fail "配置覆盖：$failed 处写入失败（见上面 [!] 行）"
         return 1
     fi
     [ "$DRY_RUN" = "1" ] || ok "配置已落盘（/home/user 已渲染为 $HOME）"
@@ -618,7 +637,9 @@ summary() {
   2. 首次进桌面先确认屏幕模式：
        niri msg outputs | grep -E 'Output|Current mode'
        60Hz 省电 / 180Hz 顺滑，手动切：
-       niri msg output "\$(niri msg outputs | grep -oP '^Output .*\\(\\K[^)]+' | head -1)" mode 2560x1600@60.001
+       # 先看有哪些模式，再把 <模式> 换成你要的（如 2560x1600@60.001）
+       niri msg outputs | grep -E 'Output|Current mode|Available modes'
+       niri msg output "<连接器名>" mode <模式>
   3. 系统体检: nyxuri doctor
   4. 详细说明: README.md · docs/hardware.md · docs/optional.md · docs/troubleshooting.md
 EOF
