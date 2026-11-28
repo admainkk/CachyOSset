@@ -485,6 +485,26 @@ STUB
     fi
 }
 
+
+# ---- 21. 包清单 CRLF / 行尾空格（M-3） -------------------------------------
+# 仓库在 Windows 上被编辑过一次，或从网页复制粘贴，就会存成 CRLF。
+# 旧管道只切空格和制表符，包名会带 \r → pacman -S 'niri\r' 找不到包，
+# 整个清单静默全量失败。
+t_pkglist_crlf() {
+    new_sandbox
+    mkdir -p "$SB/packages"
+    printf 'niri\r\nkitty\r\n# 注释\r\n\r\nfish\r\n  base-devel  \r\n' > "$SB/packages/t.txt"
+    local got
+    got="$(REPO_DIR="$SB" bash -c '
+        eval "$(sed -n "/^pkg_list()/,/^}/p" "'"$REPO_DIR"'/install.sh")"
+        pkg_list t.txt' 2>/dev/null | tr '\n' ' ')"
+    if [ "$got" = "base-devel fish kitty niri " ]; then
+        pass_t "包清单 CRLF/行尾空格被清理"
+    else
+        fail_t pkglist_crlf "解析结果不对: '${got}'"
+    fi
+}
+
 printf 'CachyOSset 自检 —— %s\n\n' "$REPO_DIR"
 t_syntax
 t_args
@@ -506,6 +526,7 @@ t_backup_optional_skipped
 t_symlink_backup_deref
 t_rollback_leftover
 t_skip_packages_no_nyxuri_install
+t_pkglist_crlf
 
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then

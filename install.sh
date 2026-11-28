@@ -290,7 +290,15 @@ phase_backup() {
 pkg_list() {   # 读取 packages/<name>.txt，忽略注释与空行
     local f="$REPO_DIR/packages/$1"
     [ -f "$f" ] || return 0
-    grep -vE '^\s*(#|$)' "$f" | tr -s ' \t' '\n' | grep -v '^$' | sort -u
+    # tr -d '\r' 必须在切词前：文件存成 CRLF（Windows 编辑器/网页复制）时，
+    # 包名会带 \r，pacman -S 'niri\r' 找不到包，整个清单静默全量失败。
+    # 再用 grep 只留合法包名字符，防掉行尾空格、不可见字符。
+    tr -d '\r' < "$f" \
+        | grep -vE '^[[:space:]]*(#|$)' \
+        | tr -s '[:space:]' '\n' \
+        | grep -vE '^$' \
+        | grep -oE '^[A-Za-z0-9@._+:-]+$' \
+        | sort -u
 }
 
 install_repo_pkgs() {

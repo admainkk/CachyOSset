@@ -7,14 +7,15 @@
 
 | 任务 ID | 持有者 | 文件 | 起始时间 | 说明 |
 | --- | --- | --- | --- | --- |
-| T5-pkglist-crlf | main | `install.sh`, `scripts/selftest.sh` | 2026-11-28 | 包清单 CRLF（M-3） |
+| T6-p2-cleanups | main | `install.sh`, `scripts/lib.sh`, `scripts/rollback.sh` | 2026-11-28 | P2 四项 |
 
 ## 已完成
 
 | 任务 ID | 完成时间 | commit | 文件 | 摘要 |
 | --- | --- | --- | --- | --- |
 | T0-git-consolidate | 2026-11-28 | — | — | main 已含「备份前移」；`43655ab`/`f532802` 由 T1 在 main 上重做，不直接 cherry-pick（改同一段会冲突） |
-| T4-skip-packages | 2026-11-28 | （本任务 commit） | `install.sh` `README.md` `scripts/selftest.sh` | --skip-packages 不再跑 nyxuri on |
+| T5-pkglist-crlf | 2026-11-28 | （本任务 commit） | `install.sh` `scripts/selftest.sh` | 包清单清 CRLF/行尾空格 |
+| T4-skip-packages | 2026-11-28 | deea3c3 | `install.sh` `README.md` `scripts/selftest.sh` | --skip-packages 不再跑 nyxuri on |
 | T3-rollback-leftover | 2026-11-28 | 776b05a | `scripts/rollback.sh` `scripts/selftest.sh` | P1 残留提示 + P2-4 容忍已删除路径 |
 | T2-symlink-backup | 2026-11-28 | 520188d | `scripts/lib.sh` `scripts/selftest.sh` | P0：符号链接目标内容也进备份，回滚能还原 |
 | T1-backup-manifest | 2026-11-28 | 9fc5df1 | `install.sh` `scripts/lib.sh` `scripts/rollback.sh` `scripts/selftest.sh` | 备份名单补全：fcitx5-rime / 壁纸 / 绝对路径 + `-P` / paths.txt 600 |
@@ -23,7 +24,6 @@
 
 | 任务 ID | 等待的文件 | 备注 |
 | --- | --- | --- |
-| T6-p2-cleanups | `install.sh`, `scripts/lib.sh`, `scripts/rollback.sh` | 等 T4/T5 放锁 |
 | T7-low-risk | `install.sh`, `scripts/verify.sh`, `scripts/rollback.sh`, `scripts/lib.sh` | 等 T6 放锁 |
 | T8-niri-validate | `install.sh`, `scripts/lib.sh` | 等 T7 放锁 |
 | T9-docs | `README.md`, `docs/*.md` | 等 T1~T8 放锁 |
