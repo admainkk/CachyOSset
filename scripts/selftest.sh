@@ -386,6 +386,40 @@ STUB
     fi
 }
 
+
+# ---- 18. 符号链接：备份必须含目标真实内容（P0） ----------------------------
+# dotfiles 用户把 ~/.config/niri 软链到仓库外/仓库内目录。deploy_dir 与 render_copy
+# 都会跟随链接写穿到目标，于是「覆盖」发生在链接目标里。若备份只存链接本身，
+# 回滚只能还原一个空壳链接，目标文件仍是覆盖后的新版本 —— 原件永久丢失。
+t_symlink_backup_deref() {
+    new_sandbox
+    mkdir -p "$SBHOME/dotfiles/niri" "$SBHOME/.config"
+    echo "DOTFILES-ORIGINAL" > "$SBHOME/dotfiles/niri/config.kdl"
+    ln -sfn "$SBHOME/dotfiles/niri" "$SBHOME/.config/niri"
+
+    HOME="$SBHOME" PATH="$SBBIN:$PATH" "$REPO_DIR/install.sh" \
+        --skip-packages --no-nyxuri --yes >"$SB/out.log" 2>&1
+    local bk; bk="$(ls -d "$SBHOME"/.local/state/cachyosset/backups/*/ 2>/dev/null | head -1)"
+    if [ -z "$bk" ]; then fail_t symlink_backup "没有产生备份"; return; fi
+
+    local got
+    got="$(tar -xzOf "$bk/home.tar.gz" dotfiles/niri/config.kdl 2>/dev/null | head -1)"
+    if [ "$got" != "DOTFILES-ORIGINAL" ]; then
+        fail_t symlink_backup "归档不含链接目标的真实内容（拿到: '${got}'）"
+        return
+    fi
+
+    # 回滚必须真的把目标内容还原（而不只是把链接放回去）
+    HOME="$SBHOME" PATH="$SBBIN:$PATH" "$REPO_DIR/scripts/rollback.sh" latest --yes \
+        >"$SB/roll.log" 2>&1
+    local after; after="$(head -1 "$SBHOME/dotfiles/niri/config.kdl" 2>/dev/null)"
+    if [ "$after" = "DOTFILES-ORIGINAL" ]; then
+        pass_t "符号链接：备份含目标内容，回滚能还原原件（P0）"
+    else
+        fail_t symlink_backup "回滚后目标内容不对: '${after}'"
+    fi
+}
+
 printf 'CachyOSset 自检 —— %s\n\n' "$REPO_DIR"
 t_syntax
 t_args
@@ -404,6 +438,7 @@ t_pkg_lists
 t_backup_before_nyxuri
 t_backup_optional_targets
 t_backup_optional_skipped
+t_symlink_backup_deref
 
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then

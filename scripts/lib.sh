@@ -215,19 +215,42 @@ backup_is_valid() {
 # 成功：NEW_BACKUP_DIR 指向备份目录，返回 0
 # 失败：NEW_BACKUP_DIR 为空，返回 1（调用方必须中止覆盖）
 backup_paths() {
-    local rel existing=() stamp
+    local rel existing=() stamp real u uniq=() acc=$'\n'
     NEW_BACKUP_DIR=""
 
     for rel in "$@"; do
         [ -n "$rel" ] || continue
         # 允许两种写法：相对 $HOME（常规）与绝对路径（XDG 目录可能在 HOME 外）
         case "$rel" in
-            /*) [ -e "$rel" ] || [ -L "$rel" ] || continue
-                existing+=("$rel") ;;
-            *)  [ -e "$HOME/$rel" ] || [ -L "$HOME/$rel" ] || continue
-                existing+=("$rel") ;;
+            /*) local p="$rel" ;;
+            *)  local p="$HOME/$rel" ;;
+        esac
+        { [ -e "$p" ] || [ -L "$p" ]; } || continue
+        existing+=("$rel")
+
+        # 符号链接：render_copy / deploy_dir 会**跟随链接写穿**到目标，
+        # 而 tar 默认只存链接本身。不把目标内容也打进归档，
+        # 回滚就只能还原一个链接，链接里的文件仍是覆盖后的新版本 ——
+        # 备份看着“成功”、backup_is_valid 也过，实际一个字节内容都没存。
+        [ -L "$p" ] || continue
+        real="$(readlink -f "$p" 2>/dev/null || true)"
+        case "$real" in
+            '')        warn "~/$rel 是符号链接但无法解析，其内容不会进备份" ;;
+            "$HOME"/*) existing+=("${real#"$HOME"/}") ;;
+            *)         existing+=("$real") ;;
         esac
     done
+
+    # 去重（链接与目标可能重叠，同名目录会重复打包）。
+    # 注意不能用 existing=("${uniq[@]:-}")：数组为空时它会产生一个空字符串元素，
+    # 让下面「没有需要备份的现有配置」判断失效，进而拿空路径去 tar 而中止安装。
+    for u in "${existing[@]}"; do
+        [ -n "$u" ] || continue
+        case "$acc" in *$'\n'"$u"$'\n'*) continue ;; esac
+        uniq+=("$u"); acc+="$u"$'\n'
+    done
+    existing=()
+    [ "${#uniq[@]}" -gt 0 ] && existing=("${uniq[@]}")
 
     if [ "${#existing[@]}" -eq 0 ]; then
         note "没有需要备份的现有配置（全新安装）"
