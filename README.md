@@ -121,12 +121,13 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 | 阶段 | 内容 |
 | --- | --- |
 | 1 系统包 | `packages/*.txt` → `pacman -S --needed`；缺的 AUR 包走 paru/yay/shelly（没有助手时自动尝试装 paru，纯 Arch 上会提示手装） |
-| 2 备份 | 把 `nyxuri` 与 profile 会写到的路径整体打包到 `~/.local/state/cachyosset/backups/` |
-| 3 Nyxuri | 把 `upstream/` 的 launcher 链到 `~/.local/bin/nyxuri`，然后逐个 `nyxuri on <插件>` |
-| 4 配置覆盖 | 把 `profile/` 渲染（`/home/user` → 真实 `$HOME`）后落盘 |
-| 5 用户服务 | `niri-power-mode.service`：电源档位 ↔ 刷新率联动 |
-| 6 可选服务 | `ppd-power-saver-tune.service`（仅 `--with-power-tune`） |
-| 7 校验 | 调 `scripts/verify.sh` |
+| 2 基础服务 | `power-profiles-daemon` / `NetworkManager` / `bluetooth`：unit 存在且未启用才 enable（**不受 `--skip-packages` 影响**） |
+| 3 备份 | 把 `nyxuri` 与 profile 会写到的路径整体打包到 `~/.local/state/cachyosset/backups/`；符号链接会连目标内容一起备份 |
+| 4 Nyxuri | 把 `upstream/` 的 launcher 链到 `~/.local/bin/nyxuri`，然后逐个 `nyxuri on <插件>`（`--skip-packages` 时跳过本阶段后半） |
+| 5 配置覆盖 | 先 `niri validate` 预校验（没装 niri 则降级跳过），通过后把 `profile/` 渲染（`/home/user` → 真实 `$HOME`）落盘 |
+| 6 用户服务 | `niri-power-mode.service`：电源档位 ↔ 刷新率联动 |
+| 7 可选服务 | `ppd-power-saver-tune.service`（仅 `--with-power-tune`） |
+| 8 校验 | 调 `scripts/verify.sh` |
 
 **顺序很重要**：先 Nyxuri 部署，再 profile 覆盖 —— 所以最终生效的一定是本机验证过的版本，不是上游模板。
 

@@ -7,14 +7,14 @@
 
 | 任务 ID | 持有者 | 文件 | 起始时间 | 说明 |
 | --- | --- | --- | --- | --- |
-| T9-docs | main | `README.md`, `docs/*.md` | 2026-11-28 | 文档收尾 |
 
 ## 已完成
 
 | 任务 ID | 完成时间 | commit | 文件 | 摘要 |
 | --- | --- | --- | --- | --- |
 | T0-git-consolidate | 2026-11-28 | — | — | main 已含「备份前移」；`43655ab`/`f532802` 由 T1 在 main 上重做，不直接 cherry-pick（改同一段会冲突） |
-| T8-niri-validate | 2026-11-28 | （本任务 commit） | `install.sh` `scripts/selftest.sh` | 落盘前 niri validate（带降级） |
+| T9-docs | 2026-11-28 | （本任务 commit） | `README.md` `docs/troubleshooting.md` | 阶段表对齐 8 阶段 + 补第 29~34 节 |
+| T8-niri-validate | 2026-11-28 | eabf8cf | `install.sh` `scripts/selftest.sh` | 落盘前 niri validate（带降级） |
 | T7-low-risk | 2026-11-28 | b2ae4b9 | `install.sh` `scripts/verify.sh` `scripts/rollback.sh` `scripts/lib.sh` | DEPLOY_ERRORS 交叉校验 / verify 注释 / 死分支 / 硬编码分辨率 / dry-run 空命令名 |
 | T6-p2-cleanups | 2026-11-28 | 3afda1a | `install.sh` `scripts/rollback.sh` | HOME 归一化 / 服务 enable 独立阶段 / fcitx5 主题进备份 / 阶段编号统一 |
 | T5-pkglist-crlf | 2026-11-28 | 0891fc2 | `install.sh` `scripts/selftest.sh` | 包清单清 CRLF/行尾空格 |

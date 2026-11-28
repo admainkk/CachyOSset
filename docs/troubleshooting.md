@@ -926,3 +926,243 @@ sudo systemctl enable --now NetworkManager.service bluetooth.service
 ```sh
 ./install.sh --skip-packages
 ```
+
+---
+
+## 29. dotfiles 用户：回滚说成功，但配置没还原
+
+### 症状
+
+把 `~/.config/niri` 软链到自己的 dotfiles 仓库：
+
+```sh
+ln -sfn ~/dotfiles/niri ~/.config/niri
+```
+
+部署后想回滚，`rollback.sh` 报 `[✓] 已还原`，但 `~/dotfiles/niri/config.kdl` 里
+还是部署后的新内容，原件没了。
+
+### 原因
+
+两处行为叠加：
+
+1. `render_copy` / `deploy_dir` 遇到符号链接会**跟随它写**（dotfiles 用户常见布局），
+   所以「覆盖」实际发生在链接目标里。
+2. `tar` **默认不解引用符号链接**，归档里只存一个空壳链接：
+
+   ```
+   lrwxrwxrwx .config/niri -> /home/you/dotfiles/niri
+   ```
+
+于是备份「成功」、`backup_is_valid` 通过、`paths.txt` 齐全，但归档里
+**没有一个字节的配置内容**。回滚只是把链接放回去。
+
+### 解决
+
+已修：`backup_paths` 遇到 `-L` 时会把 `readlink -f` 解析出的**目标路径也加进归档**：
+
+- 目标在 `$HOME` 下 → 转相对路径
+- 目标在 `$HOME` 外 → 保持绝对路径（配合 `tar -P`）
+- 无法解析 → 明确 `warn`
+
+### 验证
+
+```sh
+H=/tmp/dots; rm -rf $H; mkdir -p $H/dotfiles/niri $H/.config
+echo "DOTFILES-ORIGINAL" > $H/dotfiles/niri/config.kdl
+ln -sfn $H/dotfiles/niri $H/.config/niri
+HOME=$H ./install.sh --skip-packages --no-nyxuri --yes
+
+# 清单应含 dotfiles/niri
+cat $H/.local/state/cachyosset/backups/*/paths.txt
+
+# 归档里应有原件内容
+tar -xzOf $H/.local/state/cachyosset/backups/*/home.tar.gz dotfiles/niri/config.kdl | head -1
+#   → DOTFILES-ORIGINAL
+
+HOME=$H ./scripts/rollback.sh latest --yes
+head -1 $H/dotfiles/niri/config.kdl
+#   → DOTFILES-ORIGINAL
+```
+
+`./scripts/selftest.sh` 里有对应用例。
+
+---
+
+## 30. 回滚后配置目录里多出一堆文件
+
+### 症状
+
+部署前 `~/.config/niri` 只有 1 个文件，部署后 14 个；回滚后仍是 14 个，
+只是 `config.kdl` 内容恢复了。
+
+### 原因
+
+`rollback.sh` 只用 `tar -x` 覆盖，**不删除**备份里没有的文件。
+这是刻意的：那些文件可能是你自己后来加的，自动删有风险。
+
+### 现在的行为
+
+回滚会明确列出来：
+
+```
+[!] 回滚只还原、不删除：另有 19 个文件是部署带进来、备份里没有的，仍留在磁盘上
+   ~/.config/niri/animations.kdl
+   ~/.config/niri/binds.kdl
+   ...
+   确认不需要的可以手工删；不确定就先留着，它们不影响已还原的配置
+```
+
+判据是把「归档成员列表」与「当前磁盘」对照，当前有、归档里没有的 = 残留（最多列 20 个）。
+
+### 要彻底回到装之前
+
+按提示逐个删，或者整目录重命名后再看：
+
+```sh
+mv ~/.config/niri ~/.config/niri.deployed
+mv ~/.config/niri.deployed ~/.config/niri   # 确认没问题再删
+```
+
+---
+
+## 31. 回滚报「当前状态另存失败，已中止」但不知道卡在哪
+
+### 症状
+
+```
+[✗] 当前状态另存失败，已中止（不覆盖）
+```
+
+没有说是哪个路径。
+
+### 原因
+
+`paths.txt` 里记的路径如果在备份之后被你自己删了，`tar` 会因为成员不存在退 2，
+整个安全备份失败。旧版只报「失败」，不说是哪个。
+
+### 现在的行为
+
+先过滤并点名：
+
+```
+[!] 以下路径当前已不存在，不会计入安全备份：
+   .config/kitty
+```
+
+然后继续正常回滚。仍然 fail-closed（安全备份失败就不覆盖），但原因看得见。
+
+---
+
+## 32. `--skip-packages` 却还在编译 AUR 包
+
+### 症状
+
+```
+./install.sh --skip-packages
+```
+
+屏幕上却在编译 `gtk-layer-shell` / `wl-clipboard` / `python-cairo` 之类。
+
+### 原因
+
+`--skip-packages` 原本只跳过 `phase_packages`，但 `phase_nyxuri` 里的
+`nyxuri on <插件>` 会读 manifest 的 `packages` 字段**自行安装缺失的包**，
+而且输出被 `>/dev/null 2>&1` 吞掉，所以只看到一行 `[✓] nyxuri on niri`。
+
+### 为什么不能「不装包但重放配置」
+
+两条硬约束，查过源码：
+
+1. `upstream/nyxuri/deploy/engine.py:613-622` —— 包缺失时 `plugin_on` 直接
+   返回 `missing-packages`，**整个插件不部署**。
+2. `upstream/nyxuri/ui/tui.py:536-537` —— 非交互环境下
+   `prompt_confirm(..., "y")` 直接返回 True，关 stdin 也拦不住装包。
+
+nyxuri 也没有任何「跳过装包」的环境变量或参数。
+
+### 现在的行为
+
+`--skip-packages` 时明确不跑 `nyxuri on`：
+
+```
+[!] 跳过 nyxuri on（它会自行安装缺失的包，与 --skip-packages 矛盾）
+   已保留 nyxuri CLI 链接；要重放插件配置请先装齐依赖，或不加 --skip-packages
+```
+
+`~/.local/bin/nyxuri` 链接仍会建，之后可以手工 `nyxuri on <插件>`。
+
+---
+
+## 33. 包清单存成 CRLF，装包全量失败
+
+### 症状
+
+`pacman -S` 对清单里每个包都报「目标未找到」，一个都没装上，脚本却没提示哪里不对。
+
+### 原因
+
+`packages/*.txt` 在 Windows 上编辑过、或从网页复制粘贴，会存成 CRLF：
+
+```
+$ cat -A packages/base.txt
+fish^M$
+kitty^M$
+```
+
+旧管道只处理空格和制表符，不清 `\r`，于是包名变成 `niri\r`。
+
+### 解决
+
+已修：`pkg_list` 先 `tr -d '\r'` 再切词，末尾用
+`grep -oE '^[A-Za-z0-9@._+:-]+$'` 只保留合法包名字符（顺带清行尾空格）。
+
+### 验证
+
+```sh
+printf 'niri\r\nkitty\r\n# 注释\r\n\r\nfish\r\n' > /tmp/t.txt
+# 解析结果应为：fish kitty niri
+```
+
+---
+
+## 34. 配置写坏了，下次登录 niri 直接黑屏
+
+### 症状
+
+部署后重登 niri，桌面起不来或配置报错。
+
+### 原因
+
+旧版流程没有落盘前校验：坏配置先写进 `~/.config/niri`，阶段 8（`verify.sh`）
+才报 `[✗] niri validate 失败`。这时文件已经在那儿了。
+
+### 现在的行为
+
+`phase_profile` 在落盘**之前**先做预校验：把 `profile/config/niri` 渲染到临时目录，
+`niri validate` 通过才继续。不通过则：
+
+```
+[✗] niri 配置预校验失败（坏配置不会写入 ~/.config/niri）：
+   <niri validate 的原始输出>
+   临时渲染目录保留以便排查: /tmp/xxxx/niri
+```
+
+**`~/.config/niri` 一个字节都不会被写。**
+
+降级规则（不会因为校验不了就卡死部署）：
+
+| 情况 | 行为 |
+| --- | --- |
+| `--dry-run` | 跳过 |
+| 目标机没装 niri（纯配置迁移） | 跳过并提示，继续部署 |
+| 渲染到临时目录失败 | 跳过（不因工具问题卡死） |
+| 校验不通过 | 不落盘 + 退出码 1 |
+
+### 已经写坏了怎么救
+
+```sh
+./scripts/rollback.sh            # 列出备份
+./scripts/rollback.sh latest --yes
+niri validate -c ~/.config/niri/config.kdl
+```
