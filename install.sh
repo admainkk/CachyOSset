@@ -496,6 +496,46 @@ phase_nyxuri() {
 }
 
 # ------------------------------------------------------------------------------
+# niri 配置预校验（落盘前）
+#
+# 把 profile/config/niri 渲染到临时目录，用 niri validate 检查。
+# 这样坏配置不会进 ~/.config/niri。目标机没装 niri 时降级为跳过（不阻断）。
+# ------------------------------------------------------------------------------
+precheck_niri_config() {
+    local src="$REPO_DIR/profile/config/niri"
+    [ -d "$src" ] || return 0
+    if [ "$DRY_RUN" = "1" ]; then
+        note "[dry-run] 跳过 niri validate（dry-run 不写临时目录）"
+        return 0
+    fi
+    if ! have niri; then
+        warn "未安装 niri，跳过配置预校验（落盘后请自行 niri validate -c ~/.config/niri/config.kdl）"
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp -d)" || { warn "无法创建临时目录，跳过预校验"; return 0; }
+    _TMP_FILES+=("$tmp")
+    if ! deploy_dir "$src" "$tmp/niri" >/dev/null 2>&1; then
+        warn "无法把 niri 配置渲染到临时目录，跳过预校验"
+        return 0
+    fi
+    # effects.kdl 是运行时符号链接（→ effects_normal.kdl / effects_eyecare.kdl），
+    # 渲染时会跟着链接走；临时目录里没有它指向的文件，补一份保证 validate 有东西可读。
+    if [ ! -e "$tmp/niri/effects.kdl" ] && [ -e "$tmp/niri/effects_normal.kdl" ]; then
+        ln -s effects_normal.kdl "$tmp/niri/effects.kdl" 2>/dev/null || true
+    fi
+    local out
+    if out="$(niri validate -c "$tmp/niri/config.kdl" 2>&1)"; then
+        ok "niri 配置预校验通过"
+        return 0
+    fi
+    warn "niri 配置预校验失败（坏配置不会写入 ~/.config/niri）："
+    printf '%s\n' "$out" | sed 's/^/   /'
+    note "临时渲染目录保留以便排查: $tmp/niri"
+    return 1
+}
+
+# ------------------------------------------------------------------------------
 # 5. 本机 profile 覆盖（这台机器的 niri / Noctalia / 脚本 / 服务）
 # ------------------------------------------------------------------------------
 phase_profile() {
@@ -506,6 +546,14 @@ phase_profile() {
     if [ "$BACKUP_OK" != "1" ]; then
         warn "备份未完成，拒绝覆盖配置"
         phase_fail "配置覆盖（等待备份）"
+        return 1
+    fi
+
+    # 落盘前先校验 niri 配置：否则坏配置先写进 ~/.config/niri，阶段 8 才报错，
+    # 用户下次登录 niri 直接读到坏文件（虽有备份可救，但要用户自己想到回滚）。
+    # 降级：目标机没装 niri（纯配置迁移场景）时跳过校验并提示，不阻断部署。
+    if ! precheck_niri_config; then
+        phase_fail "niri 配置预校验未通过（未写入 ~/.config/niri）"
         return 1
     fi
 

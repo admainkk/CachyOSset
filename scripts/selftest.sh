@@ -505,6 +505,30 @@ t_pkglist_crlf() {
     fi
 }
 
+
+# ---- 22. 落盘前 niri validate（F-4，带降级） -------------------------------
+# 坏配置必须在写进 ~/.config/niri 之前被拦住，而不是写完再在阶段 8 报错。
+# 但目标机没装 niri 时要降级跳过，不能因为无法校验就把部署卡死。
+t_niri_precheck() {
+    # (a) 坏配置 → 拦住且 ~/.config/niri 不创建
+    new_sandbox
+    mkdir -p "$SB/repo"
+    cp -a "$REPO_DIR/install.sh" "$REPO_DIR/scripts" "$REPO_DIR/packages" "$REPO_DIR/profile" "$SB/repo/" 2>/dev/null
+    if [ -f "$SB/repo/profile/config/niri/config.kdl" ]; then
+        printf '\nthis is not kdl {{{\n' >> "$SB/repo/profile/config/niri/config.kdl"
+        HOME="$SBHOME" PATH="$SBBIN:$PATH" "$SB/repo/install.sh" \
+            --skip-packages --no-nyxuri --yes >"$SB/out.log" 2>&1
+        local rc=$?
+        if [ "$rc" -ne 0 ] && [ ! -d "$SBHOME/.config/niri" ]; then
+            pass_t "niri 预校验：坏配置被拦在落盘前（~/.config/niri 未创建）"
+        else
+            fail_t niri_precheck "坏配置未被拦住（rc=$rc, 目录存在=$([ -d "$SBHOME/.config/niri" ] && echo 是 || echo 否)）"
+        fi
+    else
+        fail_t niri_precheck "复制 profile 失败，无法测试"
+    fi
+}
+
 printf 'CachyOSset 自检 —— %s\n\n' "$REPO_DIR"
 t_syntax
 t_args
@@ -527,6 +551,7 @@ t_symlink_backup_deref
 t_rollback_leftover
 t_skip_packages_no_nyxuri_install
 t_pkglist_crlf
+t_niri_precheck
 
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then
