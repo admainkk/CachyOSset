@@ -25,6 +25,10 @@ case "$HOME" in
     *)  printf '\033[31m[✗]\033[0m HOME 必须是绝对路径，当前为 %s\n' "$HOME" >&2; exit 1 ;;
 esac
 
+# 去掉尾部斜杠：HOME=/home/kk/ 会让渲染结果变成 /home/kk//.config/x，
+# 日志里剥前缀也失效（显示全长路径）。根目录 / 例外，保留。
+while [ "${#HOME}" -gt 1 ] && [ "${HOME%/}" != "$HOME" ]; do HOME="${HOME%/}"; done
+
 export HOME
 
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,8 +69,10 @@ BACKUP_TARGETS=(
     .config/systemd/user .local/bin
 )
 # 只在装了对应可选组件时才纳入，避免无谓地放大备份：
-#   输入法：fcitx5-rime 是 nyxuri 插件写的；.config/fcitx5 是本机设置
-BACKUP_TARGETS_FCITX5=(.config/fcitx5 .config/fcitx5-rime)
+#   输入法：fcitx5-rime 是 nyxuri 插件写的；.config/fcitx5 是本机设置；
+#           .local/share/fcitx5/themes 是 Noctalia 主题模板的输出目录
+#           （noctalia-config.toml 里 nyxmellow 的 output_path）
+BACKUP_TARGETS_FCITX5=(.config/fcitx5 .config/fcitx5-rime .local/share/fcitx5/themes)
 BACKUP_OK=0            # 1 = 备份已完成（或用户显式放弃备份）
 
 # nyxuri 的 wallpapers 插件写 `xdg:PICTURES/Wallpapers`，即 ~/图片/Wallpapers（中文 locale）
@@ -249,14 +255,14 @@ confirm_plan() {
 phase_fail() { FAILED_PHASES+=("$1"); warn "阶段失败: $1"; }
 
 # ------------------------------------------------------------------------------
-# 2. 备份（必须早于任何写盘阶段）
+# 3. 备份（必须早于任何写盘阶段）
 #
 # 关键时序：nyxuri 阶段自己就会写 ~/.config/{niri,kitty,fish,starship.toml,...}。
 # 若备份放在 nyxuri 之后，归档里存的就是「已被覆盖后的内容」——用户原件从此
 # 不可恢复，回滚等于没回滚。所以备份必须独立成一个**先于** nyxuri 的阶段。
 # ------------------------------------------------------------------------------
 phase_backup() {
-    log "阶段 2/7：备份现有配置"
+    log "阶段 3/8：备份现有配置"
 
     # 只把「本次真的会写」的路径算进来
     local targets=("${BACKUP_TARGETS[@]}")
@@ -372,7 +378,7 @@ phase_packages() {
         ok "跳过装包（--skip-packages）"
         return 0
     fi
-    log "阶段 1/7：系统包"
+    log "阶段 1/8：系统包"
 
     install_repo_pkgs base.txt
 
@@ -384,40 +390,51 @@ phase_packages() {
     [ "$WITH_DB" = "1" ] && install_repo_pkgs optional-db.txt
     [ "$WITH_GPU_NVIDIA" = "1" ] && install_repo_pkgs optional-gpu-nvidia.txt
 
-    # 基础服务：只 enable 确实存在的单元，dry-run 也照样打印动作。
-    #
-    # 判断依据是「unit 文件是否存在」，**不要**拿服务名去掉 .service 去 pacman -Qq 查包：
-    # 包名 ≠ 服务名，而且 pacman -Qq 区分大小写。实测两种漏法：
-    #   bluetooth.service   由 bluez 提供，没有叫 bluetooth 的包
-    #   NetworkManager.service 的包名是小写 networkmanager，写 NetworkManager 查不到
-    # 这两条都会让「已安装但未 enable」的服务被静默跳过，装完重启没网/没蓝牙。
-    if have systemctl; then
-        local svc unit owner
-        for svc in power-profiles-daemon.service NetworkManager.service bluetooth.service; do
-            unit="/usr/lib/systemd/system/$svc"
-            [ -e "$unit" ] || continue                 # 没装这个包，unit 根本不存在
-            systemctl is-enabled "$svc" >/dev/null 2>&1 && continue
-            owner="$(pacman -Qqo "$unit" 2>/dev/null | head -1)"
-            note "启用系统服务: $svc${owner:+（包 $owner）}"
-            if [ "$DRY_RUN" = "1" ]; then
-                printf '   %s[dry-run]%s sudo systemctl enable --now %s\n' "$C_DIM" "$C_OFF" "$svc"
-            else
-                sudo systemctl enable --now "$svc" >/dev/null 2>&1 \
-                    || warn "启用 $svc 失败（不影响桌面）"
-            fi
-        done
+    phase_system_services
+}
+
+# 基础系统服务：独立成阶段，不再挂在 phase_packages 里。
+# 原因：--skip-packages 会在 phase_packages 开头 return，而「装包」与
+# 「启用已装服务」是两件事 —— 用户重放配置时仍然需要 NetworkManager/bluetooth 是启用的。
+#
+# 判断依据是「unit 文件是否存在」，**不要**拿服务名去掉 .service 去 pacman -Qq 查包：
+# 包名 ≠ 服务名，而且 pacman -Qq 区分大小写。实测两种漏法：
+#   bluetooth.service      由 bluez 提供，没有叫 bluetooth 的包
+#   NetworkManager.service 的包名是小写 networkmanager，写 NetworkManager 查不到
+# 这两条都会让「已安装但未 enable」的服务被静默跳过，装完重启没网/没蓝牙。
+phase_system_services() {
+    log "阶段 2/8：基础系统服务"
+    if ! have systemctl; then
+        warn "没有 systemctl，跳过"
+        return 0
     fi
+    local svc unit owner any=0
+    for svc in power-profiles-daemon.service NetworkManager.service bluetooth.service; do
+        unit="/usr/lib/systemd/system/$svc"
+        [ -e "$unit" ] || continue                 # 没装这个包，unit 根本不存在
+        any=1
+        systemctl is-enabled "$svc" >/dev/null 2>&1 && continue
+        owner="$(pacman -Qqo "$unit" 2>/dev/null | head -1)"
+        note "启用系统服务: $svc${owner:+（包 $owner）}"
+        if [ "$DRY_RUN" = "1" ]; then
+            printf '   %s[dry-run]%s sudo systemctl enable --now %s\n' "$C_DIM" "$C_OFF" "$svc"
+        else
+            sudo systemctl enable --now "$svc" >/dev/null 2>&1 \
+                || warn "启用 $svc 失败（不影响桌面）"
+        fi
+    done
+    [ "$any" = "1" ] || note "没有需要启用的基础服务（相关包未安装）"
 }
 
 # ------------------------------------------------------------------------------
-# 2. Nyxuri 源码部署（提供 fish/kitty/starship/主题/nyxuri CLI）
+# 4. Nyxuri 源码部署（提供 fish/kitty/starship/主题/nyxuri CLI）
 # ------------------------------------------------------------------------------
 phase_nyxuri() {
     if [ "$WITH_NYXURI" != "1" ]; then
         ok "跳过 Nyxuri 部署（档位/参数要求）"
         return 0
     fi
-    log "阶段 3/7：Nyxuri 配置部署"
+    log "阶段 4/8：Nyxuri 配置部署"
     local launcher="$REPO_DIR/upstream/nyxuri/launcher.sh"
     [ -f "$launcher" ] || { phase_fail "nyxuri launcher 缺失"; return 1; }
 
@@ -466,10 +483,10 @@ phase_nyxuri() {
 }
 
 # ------------------------------------------------------------------------------
-# 4. 本机 profile 覆盖（这台机器的 niri / Noctalia / 脚本 / 服务）
+# 5. 本机 profile 覆盖（这台机器的 niri / Noctalia / 脚本 / 服务）
 # ------------------------------------------------------------------------------
 phase_profile() {
-    log "阶段 4/7：本机配置覆盖"
+    log "阶段 5/8：本机配置覆盖"
 
     # 备份已在阶段 2 做过（且早于 nyxuri）。这里只做兜底断言，绝不重复备份：
     # 此刻 ~/.config 已被 nyxuri 改过，再备份一次会把用户原件彻底顶掉。
@@ -510,10 +527,10 @@ phase_profile() {
 }
 
 # ------------------------------------------------------------------------------
-# 4. 用户级服务（动态刷新率与电源档位联动）
+# 6. 用户级服务（动态刷新率与电源档位联动）
 # ------------------------------------------------------------------------------
 phase_services() {
-    log "阶段 5/7：用户级服务"
+    log "阶段 6/8：用户级服务"
     if ! have systemctl; then
         warn "没有 systemctl，跳过"
         return 0
@@ -532,13 +549,13 @@ phase_services() {
 }
 
 # ------------------------------------------------------------------------------
-# 5. 可选：CPU 省电限频（system 级，需要 sudo）
+# 7. 可选：CPU 省电限频（system 级，需要 sudo）
 # ------------------------------------------------------------------------------
 phase_power_tune() {
     if [ "$WITH_POWER_TUNE" != "1" ]; then
         return 0
     fi
-    log "阶段 6/7：CPU 省电限频服务（可选）"
+    log "阶段 7/8：CPU 省电限频服务（可选）"
     if [ ! -d /sys/devices/system/cpu/intel_pstate ]; then
         warn "本机没有 intel_pstate（非 Intel 或已改驱动），跳过 CPU 限频服务"
         return 0
@@ -561,10 +578,10 @@ phase_power_tune() {
 }
 
 # ------------------------------------------------------------------------------
-# 6. 校验
+# 8. 校验
 # ------------------------------------------------------------------------------
 phase_verify() {
-    log "阶段 7/7：校验"
+    log "阶段 8/8：校验"
     if [ "$DRY_RUN" = "1" ]; then
         note "dry-run 跳过校验"
         return 0
@@ -615,6 +632,7 @@ main() {
     preflight
     confirm_plan
     phase_packages
+    phase_system_services
 
     # 备份先于一切写盘。备份失败就一个字节都不许写 —— 包括 nyxuri 阶段。
     # 否则用户原件会被 nyxuri 覆盖，而备份里存的是覆盖后的内容，回滚救不回来。
