@@ -50,13 +50,41 @@ FAILED_PHASES=()
 
 # 备份目标：nyxuri 插件写的目录 ∪ 本机 profile 覆盖的目录。
 # 名单必须覆盖「任何会被后面阶段写入的路径」——备份漏了谁，回滚就救不回谁。
+# 逐条对照 upstream/plugins/*/manifest.toml 核过：
+#   niri→.config/niri          noctalia→.config/noctalia
+#   kitty→.config/kitty        fish→.config/fish
+#   starship→.config/starship.toml
+#   fastfetch→.config/fastfetch  theme→.config/nyxuri
+#   xdg-desktop-portal→.config/xdg-desktop-portal
+#   fcitx5-rime→.config/fcitx5-rime（注意：**不是** .config/fcitx5）
+#   wallpapers→xdg:PICTURES/Wallpapers（见 wallpaper_target）
 BACKUP_TARGETS=(
     .config/niri .config/noctalia .config/kitty .config/fish
     .config/starship.toml .config/fastfetch .config/nyxuri
-    .config/xdg-desktop-portal .config/fcitx5
+    .config/xdg-desktop-portal
     .config/systemd/user .local/bin
 )
+# 只在装了对应可选组件时才纳入，避免无谓地放大备份：
+#   输入法：fcitx5-rime 是 nyxuri 插件写的；.config/fcitx5 是本机设置
+BACKUP_TARGETS_FCITX5=(.config/fcitx5 .config/fcitx5-rime)
 BACKUP_OK=0            # 1 = 备份已完成（或用户显式放弃备份）
+
+# nyxuri 的 wallpapers 插件写 `xdg:PICTURES/Wallpapers`，即 ~/图片/Wallpapers（中文 locale）
+# 或 ~/Pictures/Wallpapers。这个路径不在 ~/.config 下，不显式加就会被覆盖而没备份。
+wallpaper_target() {
+    local d
+    d="$(xdg-user-dir PICTURES 2>/dev/null || true)"
+    # xdg-user-dir 在**没有 ~/.config/user-dirs.dirs 时返回 $HOME 本身**（实测），
+    # 直接取用会让目标变成 "/Wallpapers"。按 nyxuri 上游同样的逻辑回退。
+    if [ -z "$d" ] || [ "$d" = "$HOME" ] || [ "$d" = "$HOME/" ]; then
+        d="$HOME/Pictures"
+    fi
+    # 位于 HOME 下就用相对路径（backup_paths 以 -C $HOME 打包）；否则给绝对路径
+    case "$d" in
+        "$HOME"/*) printf '%s/Wallpapers\n' "${d#"$HOME"/}" ;;
+        *)         printf '%s\n' "$d/Wallpapers" ;;
+    esac
+}
 
 usage() {
     cat <<'EOF'
@@ -230,7 +258,16 @@ phase_fail() { FAILED_PHASES+=("$1"); warn "阶段失败: $1"; }
 phase_backup() {
     log "阶段 2/7：备份现有配置"
 
-    if backup_paths "${BACKUP_TARGETS[@]}"; then
+    # 只把「本次真的会写」的路径算进来
+    local targets=("${BACKUP_TARGETS[@]}")
+    if [ "$WITH_FCITX5" = "1" ]; then
+        targets+=("${BACKUP_TARGETS_FCITX5[@]}")
+    fi
+    if [ "$WITH_WALLPAPERS" = "1" ]; then
+        targets+=("$(wallpaper_target)")
+    fi
+
+    if backup_paths "${targets[@]}"; then
         BACKUP_OK=1
         return 0
     fi

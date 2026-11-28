@@ -1,0 +1,37 @@
+# 改动台账 / 文件锁登记
+
+> 规则见仓库根目录 `AGENTS.md` 第一节。
+> **动手前先在这里认领文件；锁被占用就等，不许并行改同一个文件。**
+
+## 进行中（持有文件锁）
+
+| 任务 ID | 持有者 | 文件 | 起始时间 | 说明 |
+| --- | --- | --- | --- | --- |
+| T2-symlink-backup | main | `scripts/lib.sh`, `scripts/selftest.sh` | 2026-11-28 | 符号链接解引用进备份（P0） |
+
+## 已完成
+
+| 任务 ID | 完成时间 | commit | 文件 | 摘要 |
+| --- | --- | --- | --- | --- |
+| T0-git-consolidate | 2026-11-28 | — | — | main 已含「备份前移」；`43655ab`/`f532802` 由 T1 在 main 上重做，不直接 cherry-pick（改同一段会冲突） |
+| T1-backup-manifest | 2026-11-28 | （本任务 commit） | `install.sh` `scripts/lib.sh` `scripts/rollback.sh` `scripts/selftest.sh` | 备份名单补全：fcitx5-rime / 壁纸 / 绝对路径 + `-P` / paths.txt 600 |
+
+## 排队中（等锁）
+
+| 任务 ID | 等待的文件 | 备注 |
+| --- | --- | --- |
+| T3-rollback-leftover | `scripts/rollback.sh` | 等 T1 放锁 |
+| T4-skip-packages | `install.sh`, `README.md` | 等 T1 放锁 |
+| T5-pkglist-crlf | `install.sh`, `scripts/selftest.sh` | 等 T1 放锁 |
+| T6-p2-cleanups | `install.sh`, `scripts/lib.sh`, `scripts/rollback.sh` | 等 T4/T5 放锁 |
+| T7-low-risk | `install.sh`, `scripts/verify.sh`, `scripts/rollback.sh`, `scripts/lib.sh` | 等 T6 放锁 |
+| T8-niri-validate | `install.sh`, `scripts/lib.sh` | 等 T7 放锁 |
+| T9-docs | `README.md`, `docs/*.md` | 等 T1~T8 放锁 |
+
+## 历史说明
+
+- `43655ab`（壁纸进备份）与 `f532802`（fcitx5-rime 路径修正）是**未被合入 main 的修复**，
+  留在 `fix/backup-order` 分支上。它们与 main 的 `phase_backup()` 改同一段，
+  直接 merge 会冲突 3 个文件。因此由 T1 在 main 上**重做一遍**，做完这两个分支即可删除。
+- 曾发生过的冲突事故：多个会话/子代理同时改 `install.sh`，导致工作区出现
+  `<<<<<<< HEAD` 冲突标记且被误提交前就进入未完成 merge 状态。本台账就是为了根治这个。

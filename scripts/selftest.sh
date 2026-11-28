@@ -327,6 +327,65 @@ EOF
                            || fail_t backuporder "${err[*]}"
 }
 
+
+# ---- 15. 备份名单覆盖可选组件（fcitx5-rime / 壁纸） -------------------------
+# nyxuri 的 fcitx5-rime 插件写 .config/fcitx5-rime（不是 .config/fcitx5）；
+# wallpapers 插件写 xdg:PICTURES/Wallpapers（中文 locale 是 ~/图片）。
+# 两者都不在默认名单里，漏了就等于 nyxuri 覆盖用户配置无法回滚。
+t_backup_optional_targets() {
+    new_sandbox
+    # xdg-user-dir 桩：真实行为是「没有 user-dirs.dirs 时返回 $HOME 本身」
+    cat > "$SBBIN/xdg-user-dir" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$HOME"
+STUB
+    chmod +x "$SBBIN/xdg-user-dir"
+
+    # 带开关：两个目录都要进备份
+    mkdir -p "$SBHOME/.config/niri" "$SBHOME/.config/fcitx5-rime" "$SBHOME/Pictures/Wallpapers"
+    echo A > "$SBHOME/.config/niri/rules.kdl"
+    echo R > "$SBHOME/.config/fcitx5-rime/x.yaml"
+    echo M > "$SBHOME/Pictures/Wallpapers/mine.jpg"
+    HOME="$SBHOME" PATH="$SBBIN:$PATH" "$REPO_DIR/install.sh" \
+        --skip-packages --no-nyxuri --with-fcitx5 --with-wallpapers --yes >"$SB/out.log" 2>&1
+    local bk; bk="$(ls -d "$SBHOME"/.local/state/cachyosset/backups/*/ 2>/dev/null | head -1)"
+    if [ -z "$bk" ]; then fail_t opt_targets "没有产生备份"; return; fi
+    local miss=()
+    tar -tzf "$bk/home.tar.gz" 2>/dev/null | grep -q 'fcitx5-rime/x.yaml' || miss+=("fcitx5-rime")
+    tar -tzf "$bk/home.tar.gz" 2>/dev/null | grep -q 'Wallpapers/mine.jpg' || miss+=("壁纸")
+    # paths.txt 与归档都要 600：备份是用户配置完整副本
+    [ "$(stat -c %a "$bk/paths.txt")" = "600" ] || miss+=("paths.txt 权限 $(stat -c %a "$bk/paths.txt")")
+    if [ "${#miss[@]}" -eq 0 ]; then
+        pass_t "备份名单覆盖可选组件（fcitx5-rime / 壁纸）且清单 600"
+    else
+        fail_t opt_targets "缺失: ${miss[*]}"
+    fi
+}
+
+# ---- 16. 不带可选开关时不放大备份 -------------------------------------------
+t_backup_optional_skipped() {
+    new_sandbox
+    cat > "$SBBIN/xdg-user-dir" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$HOME"
+STUB
+    chmod +x "$SBBIN/xdg-user-dir"
+    mkdir -p "$SBHOME/.config/niri" "$SBHOME/.config/fcitx5-rime" "$SBHOME/Pictures/Wallpapers"
+    echo A > "$SBHOME/.config/niri/rules.kdl"
+    echo R > "$SBHOME/.config/fcitx5-rime/x.yaml"
+    echo M > "$SBHOME/Pictures/Wallpapers/mine.jpg"
+    HOME="$SBHOME" PATH="$SBBIN:$PATH" "$REPO_DIR/install.sh" \
+        --skip-packages --no-nyxuri --yes >"$SB/out.log" 2>&1
+    local bk; bk="$(ls -d "$SBHOME"/.local/state/cachyosset/backups/*/ 2>/dev/null | head -1)"
+    if [ -n "$bk" ] \
+       && ! tar -tzf "$bk/home.tar.gz" 2>/dev/null | grep -q 'mine.jpg' \
+       && ! tar -tzf "$bk/home.tar.gz" 2>/dev/null | grep -q 'fcitx5-rime'; then
+        pass_t "未开可选组件时不无谓放大备份"
+    else
+        fail_t opt_skip "可选项被无谓打包进备份"
+    fi
+}
+
 printf 'CachyOSset 自检 —— %s\n\n' "$REPO_DIR"
 t_syntax
 t_args
@@ -343,6 +402,8 @@ t_corrupt_backup
 t_verify_exit
 t_pkg_lists
 t_backup_before_nyxuri
+t_backup_optional_targets
+t_backup_optional_skipped
 
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then

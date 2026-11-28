@@ -98,7 +98,7 @@ if [ -f "$BK/paths.txt" ]; then
 fi
 if [ "${#paths[@]}" -gt 0 ]; then
     mkdir -p "$safety" || die "无法创建安全备份目录: $safety"
-    ( umask 077 && tar -czf "$safety/home.tar.gz" -C "$HOME" "${paths[@]}" 2>/dev/null ) \
+    ( umask 077 && tar -P -czf "$safety/home.tar.gz" -C "$HOME" "${paths[@]}" 2>/dev/null ) \
         || { rm -rf "$safety"; die "当前状态另存失败，已中止（不覆盖）"; }
     cp -f "$BK/paths.txt" "$safety/paths.txt" 2>/dev/null || true
     tar -tzf "$safety/home.tar.gz" >/dev/null 2>&1 \
@@ -108,6 +108,6 @@ fi
 # 回滚也会产生备份，同样参与轮转，否则反复回滚会堆
 prune_backups
 
-tar -xzf "$BK/home.tar.gz" -C "$HOME" || die "解包失败（备份可能已损坏）"
+tar -P -xzf "$BK/home.tar.gz" -C "$HOME" || die "解包失败（备份可能已损坏）"
 ok "已还原 $target"
 note "重新加载: niri msg action load-config-file ; systemctl --user daemon-reload"

@@ -219,9 +219,14 @@ backup_paths() {
     NEW_BACKUP_DIR=""
 
     for rel in "$@"; do
-        if [ -e "$HOME/$rel" ] || [ -L "$HOME/$rel" ]; then
-            existing+=("$rel")
-        fi
+        [ -n "$rel" ] || continue
+        # 允许两种写法：相对 $HOME（常规）与绝对路径（XDG 目录可能在 HOME 外）
+        case "$rel" in
+            /*) [ -e "$rel" ] || [ -L "$rel" ] || continue
+                existing+=("$rel") ;;
+            *)  [ -e "$HOME/$rel" ] || [ -L "$HOME/$rel" ] || continue
+                existing+=("$rel") ;;
+        esac
     done
 
     if [ "${#existing[@]}" -eq 0 ]; then
@@ -237,7 +242,7 @@ backup_paths() {
     NEW_BACKUP_DIR="$BACKUP_ROOT/$stamp"
 
     if [ "${DRY_RUN:-0}" = "1" ]; then
-        printf '   %s[dry-run]%s tar -czf %s -C $HOME %s\n' "$C_DIM" "$C_OFF" \
+        printf '   %s[dry-run]%s tar -P -czf %s -C $HOME %s\n' "$C_DIM" "$C_OFF" \
             "${NEW_BACKUP_DIR#"$HOME"/}/home.tar.gz" "${existing[*]}"
         return 0
     fi
@@ -249,7 +254,9 @@ backup_paths() {
     fi
 
     # 备份里是用户配置的完整副本：默认 077，别让同机其他用户读到。
-    ( umask 077 && tar -czf "$NEW_BACKUP_DIR/home.tar.gz" -C "$HOME" "${existing[@]}" 2>/dev/null ) || {
+    # -P 保留绝对路径（XDG 目录可能在 HOME 外）；相对路径仍相对 $HOME，
+    # 回滚时同样用 -P -C "$HOME" 解包，两类都能落回原位。
+    ( umask 077 && tar -P -czf "$NEW_BACKUP_DIR/home.tar.gz" -C "$HOME" "${existing[@]}" 2>/dev/null ) || {
         warn "备份打包失败"
         rm -rf "$NEW_BACKUP_DIR" 2>/dev/null
         NEW_BACKUP_DIR=""
@@ -264,7 +271,8 @@ backup_paths() {
         return 1
     fi
 
-    printf '%s\n' "${existing[@]}" > "$NEW_BACKUP_DIR/paths.txt" || {
+    # paths.txt 也要 600：它虽不含内容，但没必要和 home.tar.gz 的权限不一致
+    ( umask 077 && printf '%s\n' "${existing[@]}" > "$NEW_BACKUP_DIR/paths.txt" ) || {
         warn "备份清单写入失败"
         rm -rf "$NEW_BACKUP_DIR" 2>/dev/null
         NEW_BACKUP_DIR=""
