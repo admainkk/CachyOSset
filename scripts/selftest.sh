@@ -449,6 +449,42 @@ t_rollback_leftover() {
     fi
 }
 
+
+# ---- 20. --skip-packages 必须真的挡住 nyxuri 装包（M-1） -------------------
+# nyxuri on 会读 manifest 自行安装缺失的包，关 stdin 也拦不住
+# （prompt_confirm 在 stdin 不可读时返回默认 "y"）。所以 --skip-packages
+# 必须直接不跑 nyxuri on，否则「只重放配置」是假的。
+t_skip_packages_no_nyxuri_install() {
+    new_sandbox
+    mkdir -p "$SBHOME"
+    # 桩：真的 nyxuri 会写这个文件；被调用即说明没挡住
+    cat > "$SBBIN/nyxuri" <<'STUB'
+#!/usr/bin/env bash
+echo "called: $*" >> "$STUB_LOG"
+exit 0
+STUB
+    chmod +x "$SBBIN/nyxuri"
+    # 让 install.sh 用的 ~/.local/bin/nyxuri 也指向桩
+    mkdir -p "$SBHOME/.local/bin"
+    ln -sfn "$SBBIN/nyxuri" "$SBHOME/.local/bin/nyxuri"
+
+    HOME="$SBHOME" PATH="$SBBIN:$PATH" "$REPO_DIR/install.sh" \
+        --skip-packages --yes >"$SB/out.log" 2>&1
+    local miss=()
+    if grep -q 'nyxuri on' "$STUB_LOG" 2>/dev/null; then
+        miss+=("nyxuri on 仍被调用（会自行装包）")
+    fi
+    grep -q '跳过 nyxuri on' "$SB/out.log" || miss+=("没有告知用户已跳过")
+    # 但 CLI 链接仍应保留
+    [ -e "$SBHOME/.local/bin/nyxuri" ] || miss+=("nyxuri CLI 链接也没了")
+
+    if [ "${#miss[@]}" -eq 0 ]; then
+        pass_t "--skip-packages 不跑 nyxuri on（不会偷偷装 AUR 包）"
+    else
+        fail_t skip_packages "${miss[*]}"
+    fi
+}
+
 printf 'CachyOSset 自检 —— %s\n\n' "$REPO_DIR"
 t_syntax
 t_args
@@ -469,6 +505,7 @@ t_backup_optional_targets
 t_backup_optional_skipped
 t_symlink_backup_deref
 t_rollback_leftover
+t_skip_packages_no_nyxuri_install
 
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then

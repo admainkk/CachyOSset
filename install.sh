@@ -429,6 +429,17 @@ phase_nyxuri() {
     [ "$WITH_FCITX5" = "1" ] && plugins+=(fcitx5-rime)
     [ "$WITH_WALLPAPERS" = "1" ] && plugins+=(wallpapers)
 
+    # --skip-packages 必须真的挡住装包。
+    # nyxuri on 会读 manifest 里的 packages 自行装缺失的包（upstream/nyxuri/deploy/engine.py:613-622），
+    # 而且包缺失时它会直接跳过整个插件部署，所以「不装包但重放配置」在缺包时不可能成立。
+    # 关 stdin 也拦不住：prompt_confirm 在 stdin 不可读时返回默认值 "y"（ui/tui.py:536-537）。
+    # 因此只能明确不跑 nyxuri on。
+    if [ "$SKIP_PACKAGES" = "1" ]; then
+        warn "跳过 nyxuri on（它会自行安装缺失的包，与 --skip-packages 矛盾）"
+        note "已保留 nyxuri CLI 链接；要重放插件配置请先装齐依赖，或不加 --skip-packages"
+        return 0
+    fi
+
     local p failed=0
     for p in "${plugins[@]}"; do
         if [ "$DRY_RUN" = "1" ]; then

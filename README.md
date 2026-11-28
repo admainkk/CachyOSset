@@ -99,7 +99,7 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 | `--with-gpu-nvidia` | NVIDIA 驱动栈（**先读 `docs/optional.md` 的警告**） |
 | `--with-power-tune` | CPU 省电限频服务（system 级，需 sudo） |
 | `--no-nyxuri` | 即使 desktop/full 也不跑 `nyxuri on` |
-| `--skip-packages` | 不装包，只重放配置（已装好依赖时用） |
+| `--skip-packages` | 不装包（也不跑 `nyxuri on`，因为后者会自行装缺失的包）。只重放 `profile/` 配置 |
 | `--dry-run` | 只打印，**真正零写入**（连空目录都不建） |
 | `--yes` | 不问确认直接跑（非交互环境本来就自动跳过确认）|
 | `--allow-no-backup` | 备份失败也继续覆盖（**默认中止**，磁盘满时慎用） |
@@ -111,7 +111,7 @@ niri msg output "$(niri msg outputs | grep -oP '^Output .*\(\K[^)]+' | head -1)"
 
 ```bash
 ./install.sh --profile full --yes                 # 一次装齐
-./install.sh --skip-packages                      # 只重放配置（改完 profile/ 后）
+./install.sh --skip-packages                      # 只重放 profile/ 配置（不装包、不跑 nyxuri on）
 ./install.sh --with-power-tune                    # 在已有系统上追加 CPU 限频
 ./install.sh --profile base --no-nyxuri           # 最小：只要 niri + Noctalia 能亮
 ```
